@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Plan gate matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: List CI gates
+        id: matrix
+        run: echo "matrix=$(cargo xtask gate --list --json --stage ci)" >> "$GITHUB_OUTPUT"
+
+  gate:
+    name: ${{ matrix.name }} (${{ matrix.os }})
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.allow_failure }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Resolve pinned tools
+        id: spec
+        run: echo "spec=$(cargo xtask tools --install-action-spec)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: ${{ steps.spec.outputs.spec }},gitleaks,actionlint,shellcheck
+      - name: Run gate
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          GATE_NAME: ${{ matrix.name }}
+        run: cargo xtask gate "$GATE_NAME"
+
+  required-jobs:
+    name: required-jobs
+    if: always()
+    needs: [plan, gate]
+    runs-on: ubuntu-latest
+    steps:
+      # A gate that fails under continue-on-error still reports "success" here,
+      # so only blocking gates can turn this check red.
+      - name: Check results
+        env:
+          NEEDS: ${{ toJson(needs) }}
+        run: |
+          jq -C <<< "$NEEDS"
+          jq --exit-status 'all(.[]; .result == "success")' <<< "$NEEDS"
