@@ -1,0 +1,232 @@
+//! Gate types and the static registry. Every quality gate is defined here once;
+//! hooks and CI both dispatch through it.
+
+use std::fmt;
+use std::process::ExitStatus;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    PreCommit,
+    CommitMsg,
+    PrePush,
+    Ci,
+}
+
+impl Stage {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "pre-commit" => Some(Self::PreCommit),
+            "commit-msg" => Some(Self::CommitMsg),
+            "pre-push" => Some(Self::PrePush),
+            "ci" => Some(Self::Ci),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Os {
+    Ubuntu,
+    Macos,
+}
+
+impl Os {
+    pub fn as_runner(self) -> &'static str {
+        match self {
+            Self::Ubuntu => "ubuntu-latest",
+            Self::Macos => "macos-latest",
+        }
+    }
+}
+
+// Fields are consumed by hook gates added in later tasks.
+#[allow(dead_code)]
+pub struct Ctx {
+    pub stage: Stage,
+    /// Extra arguments, e.g. the commit-msg file path.
+    pub args: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum GateError {
+    MissingTool {
+        bin: String,
+    },
+    CommandFailed {
+        command: String,
+        status: ExitStatus,
+    },
+    Io {
+        command: String,
+        source: std::io::Error,
+    },
+}
+
+impl fmt::Display for GateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingTool { bin } => {
+                write!(
+                    f,
+                    "required tool `{bin}` not found on PATH (run `cargo xtask setup`)"
+                )
+            }
+            Self::CommandFailed { command, status } => {
+                write!(f, "`{command}` failed with {status}")
+            }
+            Self::Io { command, source } => write!(f, "could not run `{command}`: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for GateError {}
+
+pub struct Gate {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub stages: &'static [Stage],
+    pub ci_os: &'static [Os],
+    /// CI `continue-on-error`.
+    pub allow_failure: bool,
+    pub run: fn(&Ctx) -> Result<(), GateError>,
+}
+
+pub static GATES: &[Gate] = &[
+    Gate {
+        name: "fmt",
+        description: "rustfmt check",
+        stages: &[Stage::PreCommit, Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: |_| crate::run::cargo(&["fmt", "--all", "--check"]),
+    },
+    Gate {
+        name: "clippy",
+        description: "clippy with warnings denied",
+        stages: &[Stage::PreCommit, Stage::Ci],
+        ci_os: &[Os::Ubuntu, Os::Macos],
+        allow_failure: false,
+        run: |_| {
+            crate::run::cargo(&[
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                "--locked",
+                "--",
+                "-D",
+                "warnings",
+            ])
+        },
+    },
+    Gate {
+        name: "test",
+        description: "nextest and doctests",
+        stages: &[Stage::PrePush, Stage::Ci],
+        ci_os: &[Os::Ubuntu, Os::Macos],
+        allow_failure: false,
+        run: |_| {
+            crate::run::require("cargo-nextest")?;
+            crate::run::cargo(&[
+                "nextest",
+                "run",
+                "--workspace",
+                "--locked",
+                "--no-tests=pass",
+            ])?;
+            crate::run::cargo(&["test", "--doc", "--workspace", "--locked"])
+        },
+    },
+    Gate {
+        name: "docs",
+        description: "rustdoc with warnings denied",
+        stages: &[Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: |_| {
+            crate::run::tool_with_env(
+                "cargo",
+                &["doc", "--workspace", "--no-deps", "--locked"],
+                &[("RUSTDOCFLAGS", "-D warnings")],
+            )
+        },
+    },
+];
+
+pub fn find(name: &str) -> Option<&'static Gate> {
+    GATES.iter().find(|g| g.name == name)
+}
+
+pub fn for_stage(stage: Stage) -> impl Iterator<Item = &'static Gate> {
+    GATES.iter().filter(move |g| g.stages.contains(&stage))
+}
+
+/// One JSON object per (gate, os) pair.
+pub fn render_list_json(gates: &[&Gate]) -> String {
+    let items: Vec<String> = gates
+        .iter()
+        .flat_map(|g| {
+            g.ci_os.iter().map(move |os| {
+                format!(
+                    r#"{{"name":"{}","os":"{}","allow_failure":{}}}"#,
+                    g.name,
+                    os.as_runner(),
+                    g.allow_failure
+                )
+            })
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_hook_gate_runs_in_ci() {
+        for g in GATES {
+            if g.stages.iter().any(|s| *s != Stage::Ci) {
+                assert!(
+                    g.stages.contains(&Stage::Ci),
+                    "{} runs in a hook but not in CI",
+                    g.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gate_names_are_unique_kebab_case() {
+        let mut seen = std::collections::HashSet::new();
+        for g in GATES {
+            assert!(seen.insert(g.name), "duplicate gate {}", g.name);
+            let mut chars = g.name.chars();
+            assert!(
+                chars.next().is_some_and(|c| c.is_ascii_lowercase()),
+                "{}",
+                g.name
+            );
+            assert!(
+                chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{}",
+                g.name
+            );
+        }
+    }
+
+    #[test]
+    fn every_ci_gate_has_an_os() {
+        for g in for_stage(Stage::Ci) {
+            assert!(!g.ci_os.is_empty(), "{} has no ci_os", g.name);
+        }
+    }
+
+    #[test]
+    fn list_json_expands_os_matrix() {
+        let json = render_list_json(&[find("clippy").unwrap()]);
+        assert_eq!(
+            json,
+            r#"[{"name":"clippy","os":"ubuntu-latest","allow_failure":false},{"name":"clippy","os":"macos-latest","allow_failure":false}]"#
+        );
+    }
+}
