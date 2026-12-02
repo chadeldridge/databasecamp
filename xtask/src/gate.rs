@@ -59,6 +59,9 @@ pub enum GateError {
         command: String,
         source: std::io::Error,
     },
+    SetupIncomplete {
+        failed: Vec<String>,
+    },
 }
 
 impl fmt::Display for GateError {
@@ -74,6 +77,11 @@ impl fmt::Display for GateError {
                 write!(f, "`{command}` failed with {status}")
             }
             Self::Io { command, source } => write!(f, "could not run `{command}`: {source}"),
+            Self::SetupIncomplete { failed } => write!(
+                f,
+                "hooks configured, but these tools failed to install: {}",
+                failed.join(", ")
+            ),
         }
     }
 }
@@ -349,5 +357,13 @@ mod tests {
                 "shellcheck"
             ]
         );
+    }
+
+    #[test]
+    fn setup_incomplete_lists_failed_tools() {
+        let e = GateError::SetupIncomplete {
+            failed: vec!["a@1".to_string(), "b@2".to_string()],
+        };
+        assert!(e.to_string().ends_with("a@1, b@2"));
     }
 }

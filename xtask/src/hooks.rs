@@ -38,6 +38,7 @@ fn have_binstall() -> bool {
 /// Installs the pinned tools, checks system tools and points git at `.githooks`.
 pub fn setup() -> Result<(), GateError> {
     let binstall = have_binstall();
+    let mut failed: Vec<String> = Vec::new();
     for t in TOOLS {
         if installed_at(t.bin, t.version) {
             eprintln!("{} {} already installed", t.bin, t.version);
@@ -48,7 +49,13 @@ pub fn setup() -> Result<(), GateError> {
             binstall && run::cargo(&["binstall", "--no-confirm", "--locked", &spec]).is_ok();
         if !installed {
             // Build with stable: some tools need a newer rustc than the pinned project toolchain.
-            run::cargo(&["+stable", "install", "--locked", &spec])?;
+            if let Err(e) = run::cargo(&["+stable", "install", "--locked", &spec]) {
+                eprintln!(
+                    "error: could not install {spec}: {e}{}",
+                    install_note(t.krate)
+                );
+                failed.push(spec);
+            }
         }
     }
     for (bin, hint) in SYSTEM_TOOLS {
@@ -56,5 +63,20 @@ pub fn setup() -> Result<(), GateError> {
             eprintln!("warning: `{bin}` not found on PATH; install with: {hint}");
         }
     }
-    run::tool("git", &["config", "core.hooksPath", ".githooks"])
+    run::tool("git", &["config", "core.hooksPath", ".githooks"])?;
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(GateError::SetupIncomplete { failed })
+    }
+}
+
+/// Extra guidance printed when a tool's source build fails.
+fn install_note(krate: &str) -> &'static str {
+    match krate {
+        "release-plz" => {
+            " (release-plz 0.4.3 needs rustc 1.97 or newer; run `rustup update stable`)"
+        }
+        _ => "",
+    }
 }
