@@ -41,8 +41,7 @@ impl Os {
 
 pub struct Ctx {
     pub stage: Stage,
-    /// Extra arguments, e.g. the commit-msg file path. Read by commit-msg gates added later.
-    #[allow(dead_code)]
+    /// Extra arguments, e.g. the commit-msg file path.
     pub args: Vec<String>,
 }
 
@@ -62,6 +61,10 @@ pub enum GateError {
     SetupIncomplete {
         failed: Vec<String>,
     },
+    /// Wrong arguments for a gate.
+    Usage(String),
+    /// A gate's own check failed; the message tells the author what to do.
+    Violation(String),
 }
 
 impl fmt::Display for GateError {
@@ -77,6 +80,7 @@ impl fmt::Display for GateError {
                 write!(f, "`{command}` failed with {status}")
             }
             Self::Io { command, source } => write!(f, "could not run `{command}`: {source}"),
+            Self::Usage(msg) | Self::Violation(msg) => f.write_str(msg),
             Self::SetupIncomplete { failed } => write!(
                 f,
                 "hooks configured, but these tools failed to install: {}",
@@ -256,6 +260,22 @@ pub static GATES: &[Gate] = &[
             let refs: Vec<&str> = files.iter().map(String::as_str).collect();
             crate::run::tool("shellcheck", &refs)
         },
+    },
+    Gate {
+        name: "conventional",
+        description: "Conventional Commits and branch names",
+        stages: &[Stage::CommitMsg, Stage::PrePush, Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: crate::conventional::run,
+    },
+    Gate {
+        name: "trunk",
+        description: "trunk-based branch age and size limits",
+        stages: &[Stage::PrePush, Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: crate::trunk::run,
     },
 ];
 

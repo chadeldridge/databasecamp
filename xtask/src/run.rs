@@ -66,3 +66,35 @@ pub fn require(bin: &str) -> Result<(), GateError> {
         })
     }
 }
+
+/// Runs `bin` and returns its trimmed stdout. A non-zero exit is an error.
+pub fn output(bin: &str, args: &[&str]) -> Result<String, GateError> {
+    let command = std::iter::once(bin)
+        .chain(args.iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let out = Command::new(bin)
+        .args(args)
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| {
+            if e.kind() == ErrorKind::NotFound {
+                GateError::MissingTool {
+                    bin: bin.to_string(),
+                }
+            } else {
+                GateError::Io {
+                    command: command.clone(),
+                    source: e,
+                }
+            }
+        })?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(GateError::CommandFailed {
+            command,
+            status: out.status,
+        })
+    }
+}

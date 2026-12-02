@@ -1,9 +1,11 @@
 //! Workspace task runner. Defines every quality gate once; hooks and CI call it.
 
+mod conventional;
 mod gate;
 mod hooks;
 mod run;
 mod tools;
+mod trunk;
 
 use gate::{Ctx, Gate, Stage};
 use std::process::ExitCode;
