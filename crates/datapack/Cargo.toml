@@ -1,0 +1,17 @@
+[package]
+name = "dbc-pack"
+description = "DataPack: core engine for DataBaseCamp (sessions, access modes, credentials, config)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "datapack"
+
+[dependencies]
+datagear.workspace = true
+
+[lints]
+workspace = true

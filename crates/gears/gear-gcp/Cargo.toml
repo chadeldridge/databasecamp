@@ -1,0 +1,17 @@
+[package]
+name = "dbc-gear-gcp"
+description = "DataGear Google Cloud (Cloud SQL connector, auth, Secret Manager) support for DataBaseCamp."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gear_gcp"
+
+[dependencies]
+datagear.workspace = true
+
+[lints]
+workspace = true

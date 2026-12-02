@@ -1,0 +1,17 @@
+[package]
+name = "dbc-gear-mongodb"
+description = "DataGear MongoDB support for DataBaseCamp."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gear_mongodb"
+
+[dependencies]
+datagear.workspace = true
+
+[lints]
+workspace = true

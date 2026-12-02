@@ -1,0 +1,18 @@
+[package]
+name = "dbc-scout"
+description = "DataScout: read-only database CLI/TUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "datascout"
+path = "src/main.rs"
+
+[dependencies]
+dbc-tui.workspace = true
+
+[lints]
+workspace = true

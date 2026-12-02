@@ -1,0 +1,17 @@
+[package]
+name = "dbc-gear-postgres"
+description = "DataGear PostgreSQL support for DataBaseCamp."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gear_postgres"
+
+[dependencies]
+datagear.workspace = true
+
+[lints]
+workspace = true

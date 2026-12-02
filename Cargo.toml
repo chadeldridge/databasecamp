@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "crates/gears/*", "apps/*"]
+exclude = ["crates/gears"]
+default-members = ["apps/dbc", "apps/datascout"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/OWNER/databasecamp"
+
+[workspace.dependencies]
+# Internal crates
+datagear = { package = "dbc-gear", path = "crates/datagear", version = "0.1.0" }
+datapack = { package = "dbc-pack", path = "crates/datapack", version = "0.1.0" }
+dbc-app = { path = "crates/dbc-app", version = "0.1.0" }
+dbc-tui = { path = "crates/dbc-tui", version = "0.1.0" }
+dbc-gui = { path = "crates/dbc-gui", version = "0.1.0" }
+gear-postgres = { package = "dbc-gear-postgres", path = "crates/gears/gear-postgres", version = "0.1.0" }
+gear-mysql = { package = "dbc-gear-mysql", path = "crates/gears/gear-mysql", version = "0.1.0" }
+gear-mongodb = { package = "dbc-gear-mongodb", path = "crates/gears/gear-mongodb", version = "0.1.0" }
+gear-bigquery = { package = "dbc-gear-bigquery", path = "crates/gears/gear-bigquery", version = "0.1.0" }
+gear-gcp = { package = "dbc-gear-gcp", path = "crates/gears/gear-gcp", version = "0.1.0" }
+# Third-party crates: see the design spec; added only after approval.
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
