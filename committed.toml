@@ -1,0 +1,9 @@
+style = "conventional"
+allowed_types = ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"]
+subject_capitalized = false
+merge_commit = false
+no_fixup = true
+no_wip = true
+line_length = 100
+# The default of 50 would reject descriptive subjects; keep it in line with line_length.
+subject_length = 100
