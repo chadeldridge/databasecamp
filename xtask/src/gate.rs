@@ -39,11 +39,10 @@ impl Os {
     }
 }
 
-// Fields are consumed by hook gates added in later tasks.
-#[allow(dead_code)]
 pub struct Ctx {
     pub stage: Stage,
-    /// Extra arguments, e.g. the commit-msg file path.
+    /// Extra arguments, e.g. the commit-msg file path. Read by commit-msg gates added later.
+    #[allow(dead_code)]
     pub args: Vec<String>,
 }
 
@@ -60,6 +59,9 @@ pub enum GateError {
         command: String,
         source: std::io::Error,
     },
+    SetupIncomplete {
+        failed: Vec<String>,
+    },
 }
 
 impl fmt::Display for GateError {
@@ -75,6 +77,11 @@ impl fmt::Display for GateError {
                 write!(f, "`{command}` failed with {status}")
             }
             Self::Io { command, source } => write!(f, "could not run `{command}`: {source}"),
+            Self::SetupIncomplete { failed } => write!(
+                f,
+                "hooks configured, but these tools failed to install: {}",
+                failed.join(", ")
+            ),
         }
     }
 }
@@ -148,6 +155,106 @@ pub static GATES: &[Gate] = &[
                 &["doc", "--workspace", "--no-deps", "--locked"],
                 &[("RUSTDOCFLAGS", "-D warnings")],
             )
+        },
+    },
+    Gate {
+        name: "deny",
+        description: "cargo-deny advisories, licences and bans",
+        stages: &[Stage::PrePush, Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: |_| {
+            crate::run::require("cargo-deny")?;
+            crate::run::cargo(&["deny", "check"])
+        },
+    },
+    Gate {
+        name: "typos",
+        description: "spell check",
+        stages: &[Stage::PreCommit, Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: |_| crate::run::tool("typos", &[]),
+    },
+    Gate {
+        name: "msrv",
+        description: "build against the minimum supported Rust version",
+        stages: &[Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: |_| {
+            crate::run::require("cargo-hack")?;
+            crate::run::cargo(&[
+                "hack",
+                "check",
+                "--rust-version",
+                "--workspace",
+                "--all-targets",
+                "--ignore-private",
+                "--locked",
+            ])
+        },
+    },
+    Gate {
+        name: "semver",
+        description: "semver compatibility (advisory until first publish)",
+        stages: &[Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: true,
+        run: |_| {
+            crate::run::require("cargo-semver-checks")?;
+            crate::run::cargo(&["semver-checks", "--workspace"])
+        },
+    },
+    Gate {
+        name: "secrets",
+        description: "gitleaks secret scan",
+        stages: &[Stage::PreCommit, Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: |ctx| {
+            if ctx.stage == Stage::PreCommit {
+                crate::run::tool(
+                    "gitleaks",
+                    &["git", "--pre-commit", "--staged", "--redact", "--no-banner"],
+                )
+            } else {
+                crate::run::tool("gitleaks", &["git", "--redact", "--no-banner"])
+            }
+        },
+    },
+    Gate {
+        name: "actionlint",
+        description: "GitHub workflow lint",
+        stages: &[Stage::PreCommit, Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: |_| {
+            if std::path::Path::new(".github/workflows").is_dir() {
+                crate::run::tool("actionlint", &[])
+            } else {
+                Ok(())
+            }
+        },
+    },
+    Gate {
+        name: "shellcheck",
+        description: "shellcheck on git hooks",
+        stages: &[Stage::PreCommit, Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: |_| {
+            let mut files: Vec<String> = std::fs::read_dir(".githooks")
+                .map_err(|e| GateError::Io {
+                    command: "read .githooks".to_string(),
+                    source: e,
+                })?
+                .filter_map(Result::ok)
+                .map(|e| e.path().to_string_lossy().into_owned())
+                .collect();
+            files.sort();
+            let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+            crate::run::tool("shellcheck", &refs)
         },
     },
 ];
@@ -228,5 +335,35 @@ mod tests {
             json,
             r#"[{"name":"clippy","os":"ubuntu-latest","allow_failure":false},{"name":"clippy","os":"macos-latest","allow_failure":false}]"#
         );
+    }
+
+    #[test]
+    fn secrets_gate_differs_by_stage_but_exists_in_both() {
+        let g = find("secrets").unwrap();
+        assert!(g.stages.contains(&Stage::PreCommit) && g.stages.contains(&Stage::Ci));
+    }
+
+    #[test]
+    fn pre_commit_contains_only_fast_gates() {
+        let names: Vec<_> = for_stage(Stage::PreCommit).map(|g| g.name).collect();
+        assert_eq!(
+            names,
+            [
+                "fmt",
+                "clippy",
+                "typos",
+                "secrets",
+                "actionlint",
+                "shellcheck"
+            ]
+        );
+    }
+
+    #[test]
+    fn setup_incomplete_lists_failed_tools() {
+        let e = GateError::SetupIncomplete {
+            failed: vec!["a@1".to_string(), "b@2".to_string()],
+        };
+        assert!(e.to_string().ends_with("a@1, b@2"));
     }
 }

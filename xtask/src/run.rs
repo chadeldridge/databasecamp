@@ -41,20 +41,24 @@ pub fn tool_with_env(bin: &str, args: &[&str], env: &[(&str, &str)]) -> Result<(
     }
 }
 
-/// Fails with `MissingTool` unless `bin` is an executable file on `PATH`.
-/// Needed for cargo subcommands, where cargo itself is always present.
+fn is_executable_file(p: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.is_file() && std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+/// Fails with `MissingTool` unless `bin` is an executable file on `PATH` or in
+/// `$CARGO_HOME/bin` (default `~/.cargo/bin`), where cargo finds subcommands.
 pub fn require(bin: &str) -> Result<(), GateError> {
-    let found = std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| {
-            let p = dir.join(bin);
-            p.is_file()
-                && std::fs::metadata(&p).is_ok_and(|m| {
-                    use std::os::unix::fs::PermissionsExt;
-                    m.permissions().mode() & 0o111 != 0
-                })
-        })
-    });
-    if found {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cargo")));
+    if let Some(home) = cargo_home {
+        dirs.push(home.join("bin"));
+    }
+    if dirs.iter().any(|d| is_executable_file(&d.join(bin))) {
         Ok(())
     } else {
         Err(GateError::MissingTool {
