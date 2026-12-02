@@ -21,6 +21,41 @@ name = "dbc-gear"
 version = "0.1.0"
 
 [[package]]
+name = "dbc-gear-bigquery"
+version = "0.1.0"
+dependencies = [
+ "dbc-gear",
+]
+
+[[package]]
+name = "dbc-gear-gcp"
+version = "0.1.0"
+dependencies = [
+ "dbc-gear",
+]
+
+[[package]]
+name = "dbc-gear-mongodb"
+version = "0.1.0"
+dependencies = [
+ "dbc-gear",
+]
+
+[[package]]
+name = "dbc-gear-mysql"
+version = "0.1.0"
+dependencies = [
+ "dbc-gear",
+]
+
+[[package]]
+name = "dbc-gear-postgres"
+version = "0.1.0"
+dependencies = [
+ "dbc-gear",
+]
+
+[[package]]
 name = "dbc-gui"
 version = "0.1.0"
 dependencies = [

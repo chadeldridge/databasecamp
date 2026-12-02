@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme.workspace = true
+categories = ["database", "database-implementations"]
+keywords = ["mysql", "database", "sql", "driver"]
 
 [lib]
 name = "gear_mysql"
