@@ -1,15 +1,17 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "crates/gears/*", "apps/*"]
-exclude = ["crates/gears"]
+members = ["crates/datagear", "crates/datapack", "crates/dbc-*", "crates/gears/*", "apps/*"]
 default-members = ["apps/dbc", "apps/datascout"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.93"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/OWNER/databasecamp"
+authors = ["Chad Eldridge <chad.eldridge@gmail.com>"]
+homepage = "https://github.com/chadeldridge/databasecamp"
+repository = "https://github.com/chadeldridge/databasecamp"
+readme = "README.md"
 
 [workspace.dependencies]
 # Internal crates

@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme.workspace = true
+categories = ["database", "api-bindings"]
+keywords = ["gcp", "google-cloud", "cloud-sql", "database"]
 
 [lib]
 name = "gear_gcp"

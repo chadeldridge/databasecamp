@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme.workspace = true
+categories = ["database", "command-line-utilities"]
+keywords = ["database", "tui", "sql", "studio"]
 
 [[bin]]
 name = "dbc"

@@ -1,1 +1,2 @@
 doc-valid-idents = ["DataBaseCamp", "DataPack", "DataGear", "DataScout", "PostgreSQL", "MySQL", "MongoDB", "BigQuery", ".."]
+allow-unwrap-in-tests = true

@@ -6,6 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+readme.workspace = true
+categories = ["database-implementations", "development-tools"]
+keywords = ["database", "plugin", "driver", "sql"]
 
 [lib]
 name = "datagear"
