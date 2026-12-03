@@ -19,9 +19,11 @@
 //! A shared library's `approvals.toml` applies only after the user runs
 //! `trust` on it, and any change to that file requires trusting it again.
 //!
-//! Sessions (Phase 2) must classify scripts with [`guard::classify_checked`]
-//! rather than calling the dialect directly, and plan runs with
-//! [`guard::plan_run`].
+//! Sessions (Phase 2) must classify ad-hoc text with [`guard::classify_checked`]
+//! rather than calling the dialect directly, and plan its runs with
+//! [`guard::plan_run`]. Saved scripts go through [`script::prepare`] and
+//! [`guard::plan_script`], and run [`script::PreparedScript::sql`] with its
+//! parameters bound.
 
 pub mod config;
 pub mod credential;
