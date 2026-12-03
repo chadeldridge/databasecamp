@@ -5,7 +5,10 @@
 //! - [`AccessMode`]: the View, Edit, Manage and Admin modes and what each permits.
 //! - [`StatementKind`]: the class of a statement, which decides the mode it needs.
 //! - [`Dialect`] and [`Classified`]: classify a script into per-statement kinds.
-//! - `sql` (feature `sql`): a [`sqlparser`](https://docs.rs/sqlparser)-based classifier.
+//! - `sql` (feature `sql`): a [`sqlparser`](https://docs.rs/sqlparser)-based classifier
+//!   and ready-made `SqlDialect`s for PostgreSQL, MySQL and BigQuery.
+//! - [`template`]: script variables (`{{name}}`) and their conversion to bound
+//!   parameters.
 //!
 //! # Limits
 //!
@@ -30,6 +33,7 @@ mod dialect;
 mod error;
 mod mode;
 mod statement;
+pub mod template;
 
 #[cfg(feature = "sql")]
 pub mod sql;
@@ -38,3 +42,4 @@ pub use dialect::{Classified, Dialect};
 pub use error::ParseModeError;
 pub use mode::AccessMode;
 pub use statement::StatementKind;
+pub use template::{Parameterized, PlaceholderStyle, TemplateError};
