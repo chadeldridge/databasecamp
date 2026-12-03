@@ -17,7 +17,8 @@
 //! Approvals and library trust are application safeguards, not permissions.
 //! The files that hold them are user-editable, so a local user can alter them.
 //! A shared library's `approvals.toml` applies only after the user runs
-//! `trust` on it, and any change to that file requires trusting it again.
+//! `trust-library` on it, and any change to that file requires trusting it
+//! again.
 //!
 //! Sessions (Phase 2) must classify ad-hoc text with [`guard::classify_checked`]
 //! rather than calling the dialect directly, and plan its runs with
