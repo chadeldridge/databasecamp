@@ -179,19 +179,20 @@ mod approvals {
     #[test]
     fn fingerprint_is_unambiguous() {
         let h = "-- dbc:script\n-- name = \"x\"\n";
-        let forged = format!(
-            "{h}{}SELECT {{{{A}}}}",
-            var(
-                "A",
-                "-- default = \"x\\n var B text nullable=false secret=false default=y\"\n"
-            )
+        // Under the first scheme these two collided: both hashed the same
+        // three `var` lines.
+        let tail = "var B text nullable=false secret=false default=";
+        let one = format!(
+            "{h}{}{}SELECT {{{{A}}}}, {{{{B}}}}",
+            var("A", &format!("-- default = \"x\\n{tail}y\"\n")),
+            var("B", "-- default = \"z\"\n")
         );
-        let a = fp(&forged, "postgres");
-        let b = fp(
-            &format!("{h}{}SELECT {{{{A}}}}", var("A", "-- default = \"x\"\n")),
-            "postgres",
+        let two = format!(
+            "{h}{}{}SELECT {{{{A}}}}, {{{{B}}}}",
+            var("A", "-- default = \"x\"\n"),
+            var("B", &format!("-- default = \"y\\n{tail}z\"\n"))
         );
-        assert_ne!(a, b);
+        assert_ne!(fp(&one, "postgres"), fp(&two, "postgres"));
         let dash = fp(
             &format!("{h}{}SELECT {{{{A}}}}", var("A", "-- default = \"-\"\n")),
             "postgres",

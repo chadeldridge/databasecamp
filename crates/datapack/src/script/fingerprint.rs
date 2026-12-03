@@ -81,7 +81,9 @@ fn type_name(ty: VariableType) -> &'static str {
 /// default=<none or some("value")>` line per variable in name order,
 /// `params=<NAME>,<NAME>,...` (the variable bound to each placeholder, in
 /// order), `---`, then the parameterised SQL with CRLF
-/// turned into LF and trailing spaces and tabs removed from each line. Nothing
+/// turned into LF and trailing spaces and tabs removed from each line. This
+/// also applies inside multi-line string literals, so trailing whitespace
+/// changes inside a literal keep the fingerprint (a known limitation). Nothing
 /// else is normalised, so any other edit changes the fingerprint. The header's
 /// name and description are not part of it.
 #[must_use]
