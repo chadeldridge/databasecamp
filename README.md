@@ -9,6 +9,10 @@ A secure, open-source database studio for the terminal, with native Linux and ma
 | DataPack | `crates/datapack` | Core engine |
 | DataGear | `crates/datagear` | Extension API for drivers, dialects and cloud providers |
 
+**Status:** Phase 1 (foundation) is complete: repo tooling and CI, plus the security core. DataGear provides access modes and a SQL statement classifier. DataPack provides the mode guard, connection profiles and credential storage. No database drivers or user interface exist yet; those arrive in later phases.
+
+Access modes (View, Edit, Manage, Admin) are a best-effort application safeguard, not a database permission. See [SECURITY.md](SECURITY.md).
+
 Initial targets: PostgreSQL, MySQL, MongoDB and BigQuery, with first-class Google Cloud SQL support.
 
 ## Building
@@ -17,6 +21,13 @@ Initial targets: PostgreSQL, MySQL, MongoDB and BigQuery, with first-class Googl
 cargo build
 cargo run -p dbc
 cargo run -p dbc-scout
+```
+
+## Development
+
+```sh
+cargo xtask setup   # once after cloning: install pinned tools and git hooks
+cargo xtask check   # run every gate CI runs
 ```
 
 ## Contributing
