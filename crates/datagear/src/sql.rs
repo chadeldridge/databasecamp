@@ -24,8 +24,32 @@ use crate::{Classified, StatementKind};
 /// so it is normalised rather than the exact source text. If the script does
 /// not parse, the whole script is returned as a single `Unknown` statement.
 /// A script that is empty or holds only comments yields no statements.
+///
+/// Parsing and classification run on a scoped thread with a 64 MiB stack,
+/// since sqlparser's stack frames are large enough in debug builds to
+/// overflow a default 2 MiB thread stack before its recursion limit is
+/// reached. If that thread cannot be spawned or panics,
+/// the whole script is `Unknown`.
 #[must_use]
-pub fn classify_sql(dialect: &dyn Dialect, script: &str) -> Vec<Classified> {
+pub fn classify_sql(dialect: &(dyn Dialect + Sync), script: &str) -> Vec<Classified> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("dbc-classify".to_owned())
+            .stack_size(PARSE_STACK)
+            .spawn_scoped(scope, || classify_here(dialect, script))
+            .ok()
+            .and_then(|handle| handle.join().ok())
+    })
+    .unwrap_or_else(|| unparsed(script))
+}
+
+/// Stack size for the parsing thread. Address space is reserved lazily, so
+/// this only costs the pages a deep parse actually touches.
+const PARSE_STACK: usize = 64 * 1024 * 1024;
+
+/// [`classify_sql`] on the current thread. The parse tree is also dropped
+/// here, since dropping a deep tree recurses too.
+fn classify_here(dialect: &dyn Dialect, script: &str) -> Vec<Classified> {
     let ctx = Ctx { dialect, depth: 0 };
     match parse(dialect, script) {
         Ok(stmts) => stmts
@@ -37,12 +61,17 @@ pub fn classify_sql(dialect: &dyn Dialect, script: &str) -> Vec<Classified> {
                 sql: s.to_string(),
             })
             .collect(),
-        Err(_) => vec![Classified {
-            index: 0,
-            kind: StatementKind::Unknown,
-            sql: script.to_owned(),
-        }],
+        Err(_) => unparsed(script),
     }
+}
+
+/// The whole script as one `Unknown` statement.
+fn unparsed(script: &str) -> Vec<Classified> {
+    vec![Classified {
+        index: 0,
+        kind: StatementKind::Unknown,
+        sql: script.to_owned(),
+    }]
 }
 
 /// Parser recursion limit; deeper input fails to parse, so is `Unknown`.
@@ -122,7 +151,8 @@ fn too_deep(dialect: &dyn Dialect, sql: &str) -> Result<bool, ParserError> {
 /// query or `SELECT ... INTO` adds `DataWrite` or `SchemaChange`.
 ///
 /// A routine body given as a string is parsed with [`GenericDialect`];
-/// [`classify_sql`] uses the script's own dialect instead.
+/// [`classify_sql`] uses the script's own dialect instead. Unlike
+/// [`classify_sql`], this runs on the caller's thread and stack.
 #[must_use]
 pub fn kind_of(stmt: &Statement) -> StatementKind {
     Ctx {

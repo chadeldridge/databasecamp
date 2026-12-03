@@ -8,16 +8,16 @@ use datagear::sql::sqlparser::dialect::{
 };
 use proptest::prelude::*;
 
-const PG: &dyn Dialect = &PostgreSqlDialect {};
-const MY: &dyn Dialect = &MySqlDialect {};
-const BQ: &dyn Dialect = &BigQueryDialect {};
-const MS: &dyn Dialect = &MsSqlDialect {};
+const PG: &(dyn Dialect + Sync) = &PostgreSqlDialect {};
+const MY: &(dyn Dialect + Sync) = &MySqlDialect {};
+const BQ: &(dyn Dialect + Sync) = &BigQueryDialect {};
+const MS: &(dyn Dialect + Sync) = &MsSqlDialect {};
 
-fn kinds(d: &dyn Dialect, sql: &str) -> Vec<StatementKind> {
+fn kinds(d: &(dyn Dialect + Sync), sql: &str) -> Vec<StatementKind> {
     classify_sql(d, sql).into_iter().map(|c| c.kind).collect()
 }
 
-fn check(cases: &[(&dyn Dialect, &str, &[StatementKind])]) {
+fn check(cases: &[(&(dyn Dialect + Sync), &str, &[StatementKind])]) {
     for (d, sql, want) in cases {
         assert_eq!(kinds(*d, sql), *want, "{sql}");
     }
@@ -413,6 +413,49 @@ fn nested_routines(levels: usize) -> String {
 }
 
 #[test]
+fn routine_body_forms() {
+    check(&[
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END",
+            &[SchemaChange],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC DELETE FROM t; END",
+            &[Unknown],
+        ),
+        // No LANGUAGE: the string body is still checked.
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS void AS 'DELETE FROM t'",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS text LANGUAGE sql \
+             AS 'SELECT set_config(''a'', ''b'', false)'",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE PROCEDURE p() LANGUAGE sql AS $$DELETE FROM t$$",
+            &[Unknown],
+        ),
+        (
+            MY,
+            "CREATE PROCEDURE p() BEGIN DELETE FROM t; END",
+            &[Unknown],
+        ),
+        (
+            MY,
+            "CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1",
+            &[Unknown],
+        ),
+    ]);
+}
+
+#[test]
 fn routine_body_recursion_is_capped() {
     check(&[
         (PG, &nested_routines(1), &[SchemaChange]),
@@ -439,4 +482,34 @@ fn deep_nesting_is_unknown_not_a_crash() {
     let cols: Vec<String> = (0..40).map(|i| format!("c{i} DESC")).collect();
     let order = format!("EXPLAIN SELECT a FROM t ORDER BY {}", cols.join(", "));
     check(&[(PG, &order, &[Read])]);
+}
+
+#[test]
+fn deep_statement_nesting_is_unknown_not_a_crash() {
+    let ifs = format!("{}SELECT 1", "IF 1=1 ".repeat(200));
+    let atomic = format!(
+        "{}SELECT 1;{}",
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC ".repeat(100),
+        " END;".repeat(100)
+    );
+    let blocks = format!("{}SELECT 1; {}", "BEGIN ".repeat(200), "END ".repeat(200));
+    let prepares = format!("{}SELECT 1", "PREPARE p AS ".repeat(200));
+    let procs = format!(
+        "{}SELECT 1; {}",
+        "CREATE PROCEDURE p AS BEGIN ".repeat(200),
+        "END ".repeat(200)
+    );
+    check(&[
+        (MS, &ifs, &[Unknown]),
+        (PG, &atomic, &[Unknown]),
+        (BQ, &blocks, &[Unknown]),
+        (PG, &prepares, &[Unknown]),
+        (MS, &procs, &[Unknown]),
+    ]);
+}
+
+#[test]
+fn long_flat_expression_is_not_a_crash() {
+    let sum = format!("SELECT 1{}", " + 1".repeat(200_000));
+    check(&[(PG, &sum, &[Read])]);
 }
