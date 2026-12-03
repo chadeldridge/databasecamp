@@ -25,7 +25,7 @@ pub struct PreparedScript {
 }
 
 /// Classifies `script`'s parameterised SQL with [`classify_checked`] and
-/// computes its [`fingerprint`] for `dialect`.
+/// computes its [`fingerprint()`] for `dialect`.
 ///
 /// `script` should have been loaded for the same dialect.
 ///
