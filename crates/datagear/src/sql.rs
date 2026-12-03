@@ -7,9 +7,14 @@ pub use sqlparser;
 
 mod effects;
 
-use sqlparser::ast::{CopyTarget, Statement, TransactionAccessMode, TransactionMode};
-use sqlparser::dialect::Dialect;
-use sqlparser::parser::Parser;
+use sqlparser::ast::{
+    CopyTarget, CreateFunction, CreateFunctionBody, CreateProcedureBody, Expr, Ident, Statement,
+    TransactionAccessMode, TransactionMode,
+};
+use sqlparser::dialect::{Dialect, GenericDialect};
+use sqlparser::keywords::Keyword;
+use sqlparser::parser::{Parser, ParserError};
+use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::{Classified, StatementKind};
 
@@ -21,13 +26,14 @@ use crate::{Classified, StatementKind};
 /// A script that is empty or holds only comments yields no statements.
 #[must_use]
 pub fn classify_sql(dialect: &dyn Dialect, script: &str) -> Vec<Classified> {
-    match Parser::parse_sql(dialect, script) {
+    let ctx = Ctx { dialect, depth: 0 };
+    match parse(dialect, script) {
         Ok(stmts) => stmts
             .iter()
             .enumerate()
             .map(|(index, s)| Classified {
                 index,
-                kind: kind_of(s),
+                kind: ctx.kind_of(s),
                 sql: s.to_string(),
             })
             .collect(),
@@ -39,41 +45,222 @@ pub fn classify_sql(dialect: &dyn Dialect, script: &str) -> Vec<Classified> {
     }
 }
 
+/// Parser recursion limit; deeper input fails to parse, so is `Unknown`.
+const RECURSION_LIMIT: usize = 64;
+
+/// How many routine bodies deep classification follows before failing closed.
+const MAX_ROUTINE_DEPTH: usize = 4;
+
+/// Deepest parenthesis nesting [`too_deep`] lets through to the parser.
+const MAX_NESTING: usize = 256;
+
+/// Longest run of `EXPLAIN`/`DESCRIBE`/`DESC` keywords [`too_deep`] lets
+/// through. sqlparser parses the statement after each one recursively without
+/// counting it against the recursion limit, and a debug build overflows a
+/// 2 MiB thread stack at around 27 levels. It rejects a nested `EXPLAIN` in
+/// any case, so a low limit loses nothing.
+const MAX_EXPLAIN_CHAIN: usize = 8;
+
+/// Parses `sql` with the recursion limit this module uses everywhere, first
+/// rejecting input nested deeply enough to overflow the parser's stack.
+fn parse(dialect: &dyn Dialect, sql: &str) -> Result<Vec<Statement>, ParserError> {
+    if too_deep(dialect, sql)? {
+        return Err(ParserError::RecursionLimitExceeded);
+    }
+    Parser::new(dialect)
+        .with_recursion_limit(RECURSION_LIMIT)
+        .try_with_sql(sql)?
+        .parse_statements()
+}
+
+/// Whether `sql` nests parentheses deeper than [`MAX_NESTING`] or chains more
+/// than [`MAX_EXPLAIN_CHAIN`] `EXPLAIN`-like keywords.
+///
+/// Works on tokens, so literals and comments do not count. A chain is the
+/// keywords at parenthesis depth 0 between two top-level `,` or `;` tokens;
+/// an `EXPLAIN` chain holds only option words, `=` and parenthesised option
+/// lists between its keywords, while `ORDER BY a DESC, b DESC` is broken up
+/// by its commas.
+fn too_deep(dialect: &dyn Dialect, sql: &str) -> Result<bool, ParserError> {
+    let tokens = Tokenizer::new(dialect, sql).tokenize()?;
+    let mut depth = 0usize;
+    let mut chain = 0usize;
+    for t in &tokens {
+        match t {
+            Token::LParen => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    return Ok(true);
+                }
+            }
+            Token::RParen => depth = depth.saturating_sub(1),
+            Token::Comma | Token::SemiColon if depth == 0 => chain = 0,
+            Token::Word(w)
+                if depth == 0
+                    && w.quote_style.is_none()
+                    && matches!(
+                        w.keyword,
+                        Keyword::EXPLAIN | Keyword::DESCRIBE | Keyword::DESC
+                    ) =>
+            {
+                chain += 1;
+                if chain > MAX_EXPLAIN_CHAIN {
+                    return Ok(true);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 /// Classifies a single parsed statement.
 ///
 /// The statement's own variant gives a base kind, which is then joined with
 /// what a walk of its nested queries and expressions finds: a call to a
 /// function with side effects makes it `Unknown`, and a nested data-modifying
 /// query or `SELECT ... INTO` adds `DataWrite` or `SchemaChange`.
+///
+/// A routine body given as a string is parsed with [`GenericDialect`];
+/// [`classify_sql`] uses the script's own dialect instead.
 #[must_use]
 pub fn kind_of(stmt: &Statement) -> StatementKind {
-    let base = base_kind(stmt);
-    // `EXPLAIN` classifies its inner statement itself, since plain `EXPLAIN`
-    // runs nothing; `Unknown` cannot get any stricter.
-    if base == StatementKind::Unknown || matches!(stmt, Statement::Explain { .. }) {
-        return base;
+    Ctx {
+        dialect: &GenericDialect {},
+        depth: 0,
     }
-    let fx = effects::statement_effects(stmt);
-    if fx.side_effect_call {
-        return StatementKind::Unknown;
+    .kind_of(stmt)
+}
+
+/// What classification needs beyond the statement itself.
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
+    /// Dialect that parses routine bodies given as strings.
+    dialect: &'a dyn Dialect,
+    /// Routine bodies entered so far.
+    depth: usize,
+}
+
+impl Ctx<'_> {
+    fn kind_of(self, stmt: &Statement) -> StatementKind {
+        match stmt {
+            // A trigger runs code the classifier cannot see.
+            Statement::CreateTrigger(_) => return StatementKind::Unknown,
+            Statement::CreateFunction(f) => return self.function_kind(stmt, f),
+            Statement::CreateProcedure { language, body, .. } => {
+                return self.procedure_kind(stmt, language.as_ref(), body);
+            }
+            _ => {}
+        }
+        let base = base_kind(self, stmt);
+        // `EXPLAIN` classifies its inner statement itself, since plain
+        // `EXPLAIN` runs nothing; `Unknown` cannot get any stricter.
+        if base == StatementKind::Unknown || matches!(stmt, Statement::Explain { .. }) {
+            return base;
+        }
+        let fx = effects::statement_effects(stmt);
+        if fx.side_effect_call {
+            return StatementKind::Unknown;
+        }
+        let nested = match (fx.writes, fx.creates) {
+            (false, false) => StatementKind::Read,
+            (true, false) => StatementKind::DataWrite,
+            (false, true) => StatementKind::SchemaChange,
+            // `DataWrite` and `SchemaChange` are incomparable (`Edit` permits
+            // one, `Manage` the other), so doing both fails closed to `Unknown`.
+            (true, true) => StatementKind::Unknown,
+        };
+        match (base, nested) {
+            (k, StatementKind::Read) | (StatementKind::Read, k) => k,
+            (a, b) if a == b => a,
+            _ => StatementKind::Unknown,
+        }
     }
-    let nested = match (fx.writes, fx.creates) {
-        (false, false) => StatementKind::Read,
-        (true, false) => StatementKind::DataWrite,
-        (false, true) => StatementKind::SchemaChange,
-        // `DataWrite` and `SchemaChange` are incomparable (`Edit` permits one,
-        // `Manage` the other), so doing both fails closed to `Unknown`.
-        (true, true) => StatementKind::Unknown,
-    };
-    match (base, nested) {
-        (k, StatementKind::Read) | (StatementKind::Read, k) => k,
-        (a, b) if a == b => a,
-        _ => StatementKind::Unknown,
+
+    /// `CREATE FUNCTION`: `SchemaChange` if its body only reads, else
+    /// `Unknown`, since calling the function later runs the body.
+    fn function_kind(self, stmt: &Statement, f: &CreateFunction) -> StatementKind {
+        // A Hive `USING JAR` or BigQuery remote function runs external code.
+        if !is_sql_language(f.language.as_ref())
+            || f.using.is_some()
+            || f.remote_connection.is_some()
+            || !only_reads(stmt)
+        {
+            return StatementKind::Unknown;
+        }
+        let reads = match &f.function_body {
+            // A link symbol names a function in a shared library.
+            Some(CreateFunctionBody::AsBeforeOptions {
+                link_symbol: Some(_),
+                ..
+            })
+            | None => false,
+            Some(
+                CreateFunctionBody::AsBeforeOptions { body: e, .. }
+                | CreateFunctionBody::AsAfterOptions(e)
+                | CreateFunctionBody::Return(e)
+                | CreateFunctionBody::AsReturnExpr(e),
+            ) => self.expr_body_reads(e),
+            Some(CreateFunctionBody::AsBeginEnd(b) | CreateFunctionBody::BeginAtomic(b)) => {
+                self.body_reads(&b.statements)
+            }
+            // Already walked by `only_reads`.
+            Some(CreateFunctionBody::AsReturnSelect(_)) => true,
+        };
+        if reads {
+            StatementKind::SchemaChange
+        } else {
+            StatementKind::Unknown
+        }
+    }
+
+    /// `CREATE PROCEDURE`: as [`Self::function_kind`], for a statement-list body.
+    fn procedure_kind(
+        self,
+        stmt: &Statement,
+        language: Option<&Ident>,
+        body: &CreateProcedureBody,
+    ) -> StatementKind {
+        let statements = match body {
+            CreateProcedureBody::As(c) => c.statements(),
+            CreateProcedureBody::BeginAtomic(b) => &b.statements,
+        };
+        if is_sql_language(language) && only_reads(stmt) && self.body_reads(statements) {
+            StatementKind::SchemaChange
+        } else {
+            StatementKind::Unknown
+        }
+    }
+
+    /// Whether an expression body only reads. A string literal is SQL source
+    /// and is parsed; any other expression was already walked by `only_reads`.
+    fn expr_body_reads(self, e: &Expr) -> bool {
+        let Expr::Value(v) = e else {
+            return true;
+        };
+        let Some(src) = v.value.clone().into_string() else {
+            return true;
+        };
+        parse(self.dialect, &src).is_ok_and(|stmts| self.body_reads(&stmts))
+    }
+
+    /// Whether a routine body holds at least one statement and every one of
+    /// them classifies `Read`, within [`MAX_ROUTINE_DEPTH`].
+    fn body_reads(self, stmts: &[Statement]) -> bool {
+        let inner = Ctx {
+            depth: self.depth + 1,
+            ..self
+        };
+        inner.depth <= MAX_ROUTINE_DEPTH
+            && !stmts.is_empty()
+            && stmts
+                .iter()
+                .all(|s| inner.kind_of(s) == StatementKind::Read)
     }
 }
 
 /// The kind a statement's variant implies, before its nested effects.
-fn base_kind(stmt: &Statement) -> StatementKind {
+fn base_kind(ctx: Ctx<'_>, stmt: &Statement) -> StatementKind {
     use StatementKind::{DataWrite, Destructive, Read, SchemaChange, TransactionControl, Unknown};
     match stmt {
         // `COPY ... TO/FROM PROGRAM` runs a shell command on the server, and
@@ -106,7 +293,7 @@ fn base_kind(stmt: &Statement) -> StatementKind {
                 .any(|o| o.name.value.eq_ignore_ascii_case("analyze"));
             // Plain `EXPLAIN` only plans, but an inner statement this module
             // cannot classify (such as a scripting block) still fails closed.
-            match kind_of(statement) {
+            match ctx.kind_of(statement) {
                 inner if *analyze || analyze_opt => inner,
                 Unknown => Unknown,
                 _ => Read,
@@ -142,6 +329,17 @@ fn base_kind(stmt: &Statement) -> StatementKind {
     }
 }
 
+/// Whether a routine's `LANGUAGE`, if given, is SQL.
+fn is_sql_language(language: Option<&Ident>) -> bool {
+    language.is_none_or(|l| l.value.eq_ignore_ascii_case("sql"))
+}
+
+/// Whether the effects walk finds nothing but reads in `stmt`.
+fn only_reads(stmt: &Statement) -> bool {
+    let fx = effects::statement_effects(stmt);
+    !(fx.side_effect_call || fx.writes || fx.creates)
+}
+
 fn is_data_write(s: &Statement) -> bool {
     // MySQL/Hive `LOAD DATA` is `Statement::LoadData`.
     matches!(
@@ -157,7 +355,8 @@ fn is_data_write(s: &Statement) -> bool {
 fn is_schema_change(s: &Statement) -> bool {
     // Role and user statements: `CreateRole`, `AlterRole`, `CreateUser`,
     // `AlterUser`, `GrantRole`, `RevokeRole`; `DENY` is `Deny`. Every `SET`
-    // form is `Statement::Set(..)`.
+    // form is `Statement::Set(..)`. `CREATE FUNCTION`, `PROCEDURE` and
+    // `TRIGGER` are classified by `Ctx::kind_of` before this is reached.
     matches!(
         s,
         Statement::CreateView(_)
@@ -182,9 +381,6 @@ fn is_schema_change(s: &Statement) -> bool {
             | Statement::CreateCollation(_)
             | Statement::CreateSchema { .. }
             | Statement::CreateDatabase { .. }
-            | Statement::CreateFunction(_)
-            | Statement::CreateTrigger(_)
-            | Statement::CreateProcedure { .. }
             | Statement::CreateMacro { .. }
             | Statement::CreateStage { .. }
             | Statement::CreateFileFormat { .. }
