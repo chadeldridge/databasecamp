@@ -1,2 +1,6 @@
 [files]
 extend-exclude = ["target/", "*.lock", "LICENSE-*"]
+
+[default.extend-words]
+# Deliberately misspelt keyword in the SQL classifier's parse-error tests.
+SELEC = "SELEC"

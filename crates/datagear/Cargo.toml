@@ -16,11 +16,17 @@ keywords = ["database", "plugin", "driver", "sql"]
 name = "datagear"
 
 [features]
+default = ["sql"]
 serde = ["dep:serde"]
+sql = ["dep:sqlparser"]
 
 [dependencies]
 thiserror.workspace = true
 serde = { workspace = true, optional = true }
+sqlparser = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true

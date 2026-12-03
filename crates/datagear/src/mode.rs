@@ -52,15 +52,7 @@ impl AccessMode {
     /// Whether everything this mode permits is also permitted by `ceiling`.
     #[must_use]
     pub fn within(self, ceiling: AccessMode) -> bool {
-        const KINDS: [StatementKind; 6] = [
-            StatementKind::Read,
-            StatementKind::DataWrite,
-            StatementKind::SchemaChange,
-            StatementKind::Destructive,
-            StatementKind::TransactionControl,
-            StatementKind::Unknown,
-        ];
-        KINDS
+        StatementKind::ALL
             .iter()
             .all(|&k| !self.permits(k) || ceiling.permits(k))
     }
