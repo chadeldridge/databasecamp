@@ -476,6 +476,16 @@ mod values {
     }
 
     #[test]
+    fn secret_with_default_is_invalid() {
+        let mut d = decl(VariableType::Text);
+        d.secret = true;
+        d.default = Some("hunter2".into());
+        let err = d.validate("V").unwrap_err();
+        assert_eq!(err, ValueError::SecretDefault { name: "V".into() });
+        assert!(!err.to_string().contains("hunter2"));
+    }
+
+    #[test]
     fn decl_debug_redacts_secret_default() {
         let mut d = decl(VariableType::Text);
         d.secret = true;

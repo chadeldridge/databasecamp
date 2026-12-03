@@ -82,10 +82,15 @@ impl VarDecl {
     /// # Errors
     ///
     /// [`ValueError::SecretRequiresText`] if `secret` is set on a type other
-    /// than `text`.
+    /// than `text`; [`ValueError::SecretDefault`] if a secret has a default.
     pub fn validate(&self, name: &str) -> Result<(), ValueError> {
         if self.secret && self.ty != VariableType::Text {
             return Err(ValueError::SecretRequiresText {
+                name: name.to_owned(),
+            });
+        }
+        if self.secret && self.default.is_some() {
+            return Err(ValueError::SecretDefault {
                 name: name.to_owned(),
             });
         }
@@ -181,6 +186,12 @@ pub enum ValueError {
     /// `secret` was set on a variable whose type is not `text`.
     #[error("variable {name} is secret, which is only allowed for text")]
     SecretRequiresText {
+        /// The variable's name.
+        name: String,
+    },
+    /// `secret` was set on a variable that also has a `default`.
+    #[error("variable {name} is secret and can't have a default; supply the value at run time")]
+    SecretDefault {
         /// The variable's name.
         name: String,
     },

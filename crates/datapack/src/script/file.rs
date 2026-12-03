@@ -65,6 +65,15 @@ pub enum ScriptError {
         /// What is wrong, without values.
         message: String,
     },
+    /// An approvals file is malformed. `line` is a line of the file; `message`
+    /// never contains a value from it.
+    #[error("invalid approvals file: {message} (line {line})")]
+    Approvals {
+        /// One-based line in the file.
+        line: usize,
+        /// What is wrong, without values.
+        message: String,
+    },
     /// A variable declaration is invalid.
     #[error(transparent)]
     Variable(#[from] ValueError),
