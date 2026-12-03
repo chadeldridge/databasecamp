@@ -23,7 +23,10 @@ allow = [
 ]
 unused-allowed-license = "allow"
 confidence-threshold = 0.8
-exceptions = []
+exceptions = [
+    # Build-time only (psm build script, via sqlparser's recursive-protection).
+    { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
 
 [licenses.private]
 ignore = false
