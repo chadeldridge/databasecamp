@@ -6,7 +6,8 @@ pr_labels = ["release"]
 # Crates are not published to crates.io. release-plz still bumps versions,
 # updates changelogs, tags and creates GitHub releases.
 publish = false
-publish_timeout = "10m"
+# Read each package's latest release from its git tag, not from crates.io.
+git_only = true
 # Release only when a release PR (branch `release-plz-*`) is merged, not on
 # every push to main.
 release_always = false
