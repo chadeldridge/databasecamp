@@ -65,7 +65,8 @@ impl VaultStore {
     /// # Errors
     ///
     /// [`StoreError::Unlock`] for a wrong passphrase, [`StoreError::Corrupt`]
-    /// for a damaged file or invalid contents, [`StoreError::Io`] if unreadable.
+    /// for a damaged file or invalid contents, [`StoreError::WorkFactor`] if the
+    /// vault's scrypt work factor is too high for this machine, [`StoreError::Io`] if unreadable.
     pub fn open(path: &Path, passphrase: &SecretString) -> Result<Self, StoreError> {
         let encrypted = fs::read(path)?;
         let table = decrypt_table(&encrypted, passphrase)?;
@@ -159,20 +160,26 @@ fn encrypt_table(table: &Table, passphrase: &SecretString) -> Result<Vec<u8>, St
     Ok(out)
 }
 
+fn map_decrypt_error(e: &DecryptError) -> StoreError {
+    match e {
+        DecryptError::DecryptionFailed
+        | DecryptError::NoMatchingKeys
+        | DecryptError::KeyDecryptionFailed => StoreError::Unlock,
+        DecryptError::ExcessiveWork { .. } => StoreError::WorkFactor,
+        _ => StoreError::Corrupt,
+    }
+}
+
 /// Maps age failures: a failed key unwrap or tag mismatch means the passphrase
 /// is wrong (`Unlock`); anything else (bad header, unknown format, truncated or
-/// tampered payload, excessive work factor) is `Corrupt`.
+/// tampered payload) is `Corrupt`; an excessive scrypt work factor is
+/// `WorkFactor`.
 fn decrypt_table(encrypted: &[u8], passphrase: &SecretString) -> Result<Table, StoreError> {
     let decryptor = Decryptor::new_buffered(encrypted).map_err(|_| StoreError::Corrupt)?;
     let identity = scrypt::Identity::new(SecretString::from(passphrase.expose_secret()));
     let mut reader = decryptor
         .decrypt(std::iter::once(&identity as _))
-        .map_err(|e| match e {
-            DecryptError::DecryptionFailed
-            | DecryptError::NoMatchingKeys
-            | DecryptError::KeyDecryptionFailed => StoreError::Unlock,
-            _ => StoreError::Corrupt,
-        })?;
+        .map_err(|e| map_decrypt_error(&e))?;
     let mut bytes = Zeroizing::new(Vec::with_capacity(encrypted.len()));
     reader
         .read_to_end(&mut bytes)
@@ -250,6 +257,19 @@ fn set_private_mode(_file: &fs::File) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excessive_work_maps_to_work_factor() {
+        let e = DecryptError::ExcessiveWork {
+            required: 30,
+            target: 18,
+        };
+        assert!(matches!(map_decrypt_error(&e), StoreError::WorkFactor));
+        assert!(matches!(
+            map_decrypt_error(&DecryptError::InvalidMac),
+            StoreError::Corrupt
+        ));
+    }
 
     #[test]
     fn no_clobber_write_keeps_existing_file() {

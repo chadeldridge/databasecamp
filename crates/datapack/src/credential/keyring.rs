@@ -50,9 +50,7 @@ fn map_error(err: &keyring::Error, key: Option<&CredentialKey>) -> StoreError {
         (Error::NoDefaultStore | Error::PlatformFailure(_), _) => {
             StoreError::Unavailable("no usable OS keychain".into())
         }
-        (Error::Invalid(..) | Error::TooLong(..), _) => {
-            StoreError::Unavailable("keychain rejected the entry name".into())
-        }
+        (Error::Invalid(..) | Error::TooLong(..), _) => StoreError::InvalidKey,
         _ => StoreError::Unavailable("keychain operation failed".into()),
     }
 }
@@ -104,6 +102,20 @@ mod tests {
             map_error(&keyring::Error::NoDefaultStore, None),
             StoreError::Unavailable(_)
         ));
+    }
+
+    #[test]
+    fn rejected_names_map_to_invalid_key() {
+        let key = CredentialKey::new("k").unwrap();
+        for err in [
+            keyring::Error::TooLong("account".into(), 1),
+            keyring::Error::Invalid("account".into(), "bad".into()),
+        ] {
+            assert!(matches!(
+                map_error(&err, Some(&key)),
+                StoreError::InvalidKey
+            ));
+        }
     }
 
     #[cfg(feature = "keychain-tests")]
