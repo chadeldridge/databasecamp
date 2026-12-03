@@ -9,7 +9,8 @@ use super::{Parameterized, PlaceholderStyle, TemplateError};
 ///
 /// `dialect` decides what counts as a string literal, quoted identifier or
 /// comment. A script without `{{` is returned unchanged without being
-/// tokenized. See the [module docs](super) for the accepted syntax.
+/// tokenized, so this path does not check that the script lexes. See the
+/// [module docs](super) for the accepted syntax.
 ///
 /// # Errors
 ///
@@ -19,6 +20,10 @@ use super::{Parameterized, PlaceholderStyle, TemplateError};
 ///   not start a well-formed `{{name}}`.
 /// - [`TemplateError::Tokenize`] if the script holds `{{` and the dialect's
 ///   tokenizer rejects it, or cannot report positions that match the source.
+/// - [`TemplateError::NativePlaceholder`] if the script also holds the
+///   driver's own placeholders (`$1`, `?`, `@name`).
+/// - [`TemplateError::Adjacent`] if a placeholder would merge with the text
+///   beside it, so the result would lex differently from the script.
 pub fn parameterize(
     dialect: &dyn Dialect,
     style: PlaceholderStyle,
@@ -32,7 +37,12 @@ pub fn parameterize(
     }
     let src = Source::new(script);
     let tokens = src.tokens(dialect)?;
-    let mut out = Output::new(style, script.len());
+    if let Some(t) = tokens.iter().find(|t| is_native(&t.token, style)) {
+        let line = src.line_of(t.start);
+        return Err(TemplateError::NativePlaceholder { line });
+    }
+    let (mut marks, mut params) = (Vec::new(), Vec::new());
+    let mut sql = String::with_capacity(script.len());
     let mut copied = 0;
     let mut from = 0;
     while let Some(rel) = script[from..].find("{{") {
@@ -49,8 +59,17 @@ pub fn parameterize(
             Token::LBrace if tok.start == at => {
                 let (name, end) =
                     placeholder(script, &tokens[k..]).ok_or(TemplateError::BadName { line })?;
-                out.sql.push_str(&script[copied..at]);
-                out.push(name);
+                sql.push_str(&script[copied..at]);
+                let (start, name) = (sql.len(), name.to_owned());
+                sql.push_str(&placeholder_for(style, &mut params, &name));
+                let end_out = sql.len();
+                marks.push(Mark {
+                    token: k,
+                    start,
+                    end: end_out,
+                    name,
+                    line,
+                });
                 copied = end;
                 from = end;
             }
@@ -73,11 +92,70 @@ pub fn parameterize(
             }
         }
     }
-    out.sql.push_str(&script[copied..]);
-    Ok(Parameterized {
-        sql: out.sql,
-        params: out.params,
-    })
+    sql.push_str(&script[copied..]);
+    check_lexing(dialect, &tokens, &marks, &sql)?;
+    Ok(Parameterized { sql, params })
+}
+
+/// Whether `token` is a placeholder the driver itself would bind.
+fn is_native(token: &Token, style: PlaceholderStyle) -> bool {
+    match token {
+        Token::Placeholder(_) => true,
+        Token::Word(w) => {
+            style == PlaceholderStyle::Named
+                && w.quote_style.is_none()
+                && w.value.starts_with('@')
+                && !w.value.starts_with("@@")
+        }
+        _ => false,
+    }
+}
+
+/// A replaced variable: its first input token, its placeholder's byte range
+/// in the output, its name and line.
+struct Mark {
+    token: usize,
+    start: usize,
+    end: usize,
+    name: String,
+    line: usize,
+}
+
+/// Re-tokenizes `sql` and checks it matches `input`, with each variable's
+/// five tokens replaced by one token spanning exactly its placeholder.
+fn check_lexing(
+    dialect: &dyn Dialect,
+    input: &[Spanned],
+    marks: &[Mark],
+    sql: &str,
+) -> Result<(), TemplateError> {
+    let Some(mut last) = marks.first() else {
+        return Ok(());
+    };
+    let fail = |m: &Mark| TemplateError::Adjacent {
+        name: m.name.clone(),
+        line: m.line,
+    };
+    let output = Source::new(sql).tokens(dialect).map_err(|_| fail(last))?;
+    let mut out = output.iter();
+    let mut marks = marks.iter().peekable();
+    let mut i = 0;
+    while let Some(t) = input.get(i) {
+        let o = out.next();
+        if let Some(m) = marks.next_if(|m| m.token == i) {
+            last = m;
+            if o.is_none_or(|o| (o.start, o.end) != (m.start, m.end)) {
+                return Err(fail(m));
+            }
+            i += 5;
+        } else {
+            if o.is_none_or(|o| o.token != t.token) {
+                return Err(fail(last));
+            }
+            i += 1;
+        }
+    }
+    out.next().map_or(Ok(()), |_| Err(fail(last)))
 }
 
 /// If `toks` starts with `{` `{` name `}` `}`, the name and the byte offset
@@ -179,89 +257,48 @@ impl<'s> Source<'s> {
     /// position. Fails if the tokenizer rejects the text or reports a
     /// position that does not fit, as it does inside MySQL `/*! */` comments.
     fn tokens(&self, dialect: &dyn Dialect) -> Result<Vec<Spanned>, TemplateError> {
+        let line = |loc: Location| usize::try_from(loc.line).map_or(1, |l| l.max(1));
         let raw = Tokenizer::new(dialect, self.text)
             .tokenize_with_location()
             .map_err(|e| TemplateError::Tokenize {
-                line: usize::try_from(e.location.line).map_or(1, |l| l.max(1)),
+                line: line(e.location),
             })?;
         let mut tokens = Vec::with_capacity(raw.len());
         for t in raw {
-            let start = self.offset(t.span.start);
-            let end = self.offset(t.span.end);
-            match (start, end) {
-                (Some(start), Some(end)) if start <= end => tokens.push(Spanned {
-                    start,
-                    end,
-                    token: t.token,
-                }),
-                _ => {
-                    let line = usize::try_from(t.span.start.line).map_or(1, |l| l.max(1));
-                    return Err(TemplateError::Tokenize { line });
-                }
-            }
+            let (Some(start), Some(end)) = (self.offset(t.span.start), self.offset(t.span.end))
+            else {
+                return Err(TemplateError::Tokenize {
+                    line: line(t.span.start),
+                });
+            };
+            tokens.push(Spanned {
+                start,
+                end,
+                token: t.token,
+            });
         }
         tokens.sort_by_key(|t| (t.start, t.end));
-        let mut pos = 0;
-        for t in &tokens {
-            if t.start != pos {
-                return Err(TemplateError::Tokenize {
-                    line: self.line_of(pos.min(t.start)),
-                });
-            }
-            pos = t.end;
-        }
-        if pos == self.text.len() {
-            Ok(tokens)
-        } else {
-            Err(TemplateError::Tokenize {
+        let tiled = tokens
+            .iter()
+            .try_fold(0, |pos, t| (t.start == pos).then_some(t.end).ok_or(pos));
+        match tiled {
+            Ok(end) if end == self.text.len() => Ok(tokens),
+            Ok(pos) | Err(pos) => Err(TemplateError::Tokenize {
                 line: self.line_of(pos),
-            })
+            }),
         }
     }
 }
 
-/// The parameterised text as it is built.
-struct Output {
-    style: PlaceholderStyle,
-    sql: String,
-    params: Vec<String>,
-}
-
-impl Output {
-    fn new(style: PlaceholderStyle, capacity: usize) -> Self {
-        Self {
-            style,
-            sql: String::with_capacity(capacity),
-            params: Vec::new(),
-        }
+/// The placeholder for variable `name` in `style`, recording it in `params`.
+fn placeholder_for(style: PlaceholderStyle, params: &mut Vec<String>, name: &str) -> String {
+    let seen = params.iter().position(|p| p == name);
+    if style == PlaceholderStyle::Positional || seen.is_none() {
+        params.push(name.to_owned());
     }
-
-    /// Appends the placeholder for variable `name`.
-    fn push(&mut self, name: &str) {
-        match self.style {
-            PlaceholderStyle::Positional => {
-                self.sql.push('?');
-                self.params.push(name.to_owned());
-            }
-            PlaceholderStyle::Numbered => {
-                let n = self.number(name);
-                self.sql.push('$');
-                self.sql.push_str(&n.to_string());
-            }
-            PlaceholderStyle::Named => {
-                self.number(name);
-                self.sql.push('@');
-                self.sql.push_str(name);
-            }
-        }
-    }
-
-    /// One-based position of `name` in first-use order, adding it if new.
-    fn number(&mut self, name: &str) -> usize {
-        if let Some(i) = self.params.iter().position(|p| p == name) {
-            return i + 1;
-        }
-        self.params.push(name.to_owned());
-        self.params.len()
+    match style {
+        PlaceholderStyle::Numbered => format!("${}", seen.map_or(params.len(), |i| i + 1)),
+        PlaceholderStyle::Positional => "?".to_owned(),
+        PlaceholderStyle::Named => format!("@{name}"),
     }
 }
