@@ -85,9 +85,35 @@ fn malformed_toml_does_not_echo_values() {
 }
 
 #[test]
-fn type_mismatch_does_not_echo_values() {
-    let msg = parse_message(&one("port = \"hunter2\""));
-    assert!(!msg.contains("hunter2"), "{msg}");
+fn deserialize_errors_never_echo_values() {
+    for extra in [
+        "port = \"hunter2\"",
+        "default_mode = \"hunter2\"",
+        "tls = \"hunter2\"",
+        "credential = { kind = \"hunter2\" }",
+        "port = 99999",
+        "host = 123456",
+        "db_guard = 424242",
+    ] {
+        // Later keys override nothing; duplicates would be a TOML error, so
+        // build the profile without the base credential when overriding it.
+        let base = if extra.starts_with("credential") {
+            "name = \"a\"\ndriver = \"postgres\"\n"
+        } else {
+            BASE
+        };
+        let msg = parse_message(&format!("[[connection]]\n{base}{extra}\n"));
+        for secret in ["hunter2", "99999", "123456", "424242"] {
+            assert!(!msg.contains(secret), "{extra}: {msg}");
+        }
+        assert!(msg.contains("line"), "{extra}: {msg}");
+    }
+}
+
+#[test]
+fn invalid_value_names_the_key() {
+    let msg = parse_message(&one("tls = \"hunter2\""));
+    assert!(msg.contains("`tls`"), "{msg}");
 }
 
 #[test]

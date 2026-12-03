@@ -25,17 +25,8 @@ pub fn parse_profiles(toml: &str) -> Result<ProfilesFile, ConfigError> {
             message: format!("invalid TOML at line {}", line_of(toml, e.span())),
         })?;
     reject_secrets(&table)?;
-    let file: ProfilesFile = toml::from_str(toml).map_err(|e| {
-        let line = line_of(toml, e.span());
-        // Serde type errors quote the offending value; never pass those on.
-        let message = if e.message().contains('"') {
-            "invalid value".to_owned()
-        } else {
-            e.message().to_owned()
-        };
-        ConfigError::Parse {
-            message: format!("{message} (line {line})"),
-        }
+    let file: ProfilesFile = toml::from_str(toml).map_err(|e| ConfigError::Parse {
+        message: describe_error(toml, &e),
     })?;
     file.validate()?;
     Ok(file)
@@ -129,4 +120,41 @@ fn check_key(key: &str, connection: &str) -> Result<(), ConfigError> {
         });
     }
     Ok(())
+}
+
+/// Builds a message from the error's location only. Serde and toml error text
+/// quotes offending values, so it is never forwarded.
+fn describe_error(src: &str, err: &toml::de::Error) -> String {
+    let line = line_of(src, err.span());
+    if let Some(field) = unknown_field(err.message()) {
+        return format!("unknown field `{field}` (line {line})");
+    }
+    match err.span().and_then(|s| key_before(src, s.start)) {
+        Some(key) => format!("invalid value for `{key}` (line {line})"),
+        None => format!("invalid value (line {line})"),
+    }
+}
+
+/// The field name from an "unknown field" message (a key, not a value).
+fn unknown_field(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("unknown field `")?;
+    let name = &rest[..rest.find('`')?];
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        .then_some(name)
+}
+
+/// The bare key assigned on the same line, just before byte offset `at`.
+fn key_before(src: &str, at: usize) -> Option<&str> {
+    let at = (0..=at.min(src.len()))
+        .rev()
+        .find(|i| src.is_char_boundary(*i))?;
+    let line_start = src[..at].rfind('\n').map_or(0, |n| n + 1);
+    let head = &src[line_start..at];
+    let head = head[..head.rfind('=')?].trim_end();
+    let start = head
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .map_or(0, |n| n + 1);
+    let key = &head[start..];
+    (!key.is_empty()).then_some(key)
 }
