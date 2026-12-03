@@ -111,9 +111,18 @@ pub fn run(ctx: &Ctx) -> Result<(), GateError> {
     }
 }
 
+/// Commit range holding only the PR's own commits. On `pull_request` Actions
+/// checks out a synthetic merge commit, whose second parent is the PR head.
+fn pr_range(base: &str, head_is_merge: bool) -> String {
+    let tip = if head_is_merge { "HEAD^2" } else { "HEAD" };
+    format!("origin/{base}..{tip}")
+}
+
 fn run_pull_request() -> Result<(), GateError> {
     check_branch(&env("GITHUB_HEAD_REF"))?;
-    let range = format!("origin/{}..HEAD", env("GITHUB_BASE_REF"));
+    // `git rev-parse` fails quietly when HEAD has no second parent.
+    let is_merge = run::output("git", &["rev-parse", "-q", "--verify", "HEAD^2"]).is_ok();
+    let range = pr_range(&env("GITHUB_BASE_REF"), is_merge);
     run::tool("committed", &[&range, "--no-merge-commit"])?;
     let (title, body) = (env("PR_TITLE"), env("PR_BODY"));
     let file = std::env::temp_dir().join(format!("dbc-squash-{}.txt", std::process::id()));
@@ -174,6 +183,12 @@ mod tests {
     fn squash_message_joins_title_and_body() {
         assert_eq!(squash_message("fix: a", "b"), "fix: a\n\nb");
         assert_eq!(squash_message("fix: a", "  "), "fix: a");
+    }
+
+    #[test]
+    fn pr_range_skips_the_synthetic_merge() {
+        assert_eq!(pr_range("main", true), "origin/main..HEAD^2");
+        assert_eq!(pr_range("main", false), "origin/main..HEAD");
     }
 
     #[test]
