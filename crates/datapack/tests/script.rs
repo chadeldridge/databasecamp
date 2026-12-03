@@ -409,7 +409,10 @@ mod trust {
         use std::os::unix::ffi::OsStrExt;
         let (d, _lib, tf) = setup();
         let bad = d.path().join(std::ffi::OsStr::from_bytes(b"lib\xff"));
-        std::fs::create_dir(&bad).unwrap();
+        // Some filesystems (APFS) forbid non-UTF-8 names, which rules the case out.
+        if std::fs::create_dir(&bad).is_err() {
+            return;
+        }
         let mut store = TrustStore::open(&tf, None).unwrap();
         let err = store.trust(&bad, "").unwrap_err();
         assert!(matches!(&err, ScriptError::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput));
