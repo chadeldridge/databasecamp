@@ -281,3 +281,186 @@ proptest! {
         let _ = parameterize(dialect, style, &script);
     }
 }
+
+mod values {
+    use super::pg;
+    use datagear::template::{ParamValue, ValueError, VarDecl, VariableType, bind, parse_value};
+    use secrecy::SecretString;
+    use std::collections::BTreeMap;
+
+    fn decl(ty: VariableType) -> VarDecl {
+        VarDecl {
+            ty,
+            nullable: false,
+            secret: false,
+            default: None,
+        }
+    }
+
+    fn parse(ty: VariableType, input: &str) -> Result<ParamValue, ValueError> {
+        parse_value("V", &decl(ty), Some(input))
+    }
+
+    fn invalid(ty: VariableType) -> ValueError {
+        ValueError::Invalid {
+            name: "V".into(),
+            expected: ty,
+        }
+    }
+
+    #[test]
+    fn types_parse() {
+        use VariableType::*;
+        assert!(matches!(parse(Integer, "42"), Ok(ParamValue::Integer(42))));
+        assert!(
+            matches!(parse(Number, "4.5"), Ok(ParamValue::Number(n)) if n.to_bits() == 4.5_f64.to_bits())
+        );
+        assert!(matches!(parse(Date, "2024-02-29"), Ok(ParamValue::Date(d)) if d == "2024-02-29"));
+        assert_eq!(parse(Date, "2023-02-29").unwrap_err(), invalid(Date));
+        assert!(matches!(
+            parse(Timestamp, "2026-12-03T10:00:00Z"),
+            Ok(ParamValue::Timestamp(_))
+        ));
+        assert_eq!(parse(Uuid, "not-a-uuid").unwrap_err(), invalid(Uuid));
+        assert!(matches!(
+            parse(Boolean, "true"),
+            Ok(ParamValue::Boolean(true))
+        ));
+        assert!(matches!(parse(Text, " a "), Ok(ParamValue::Text(t)) if t == " a "));
+    }
+
+    #[test]
+    fn strict_validation() {
+        use VariableType::*;
+        for (ty, bad) in [
+            (Integer, " 1"),
+            (Integer, "1.0"),
+            (Integer, ""),
+            (Number, "NaN"),
+            (Number, "inf"),
+            (Number, "-infinity"),
+            (Boolean, "True"),
+            (Boolean, "1"),
+            (Date, "2024-13-01"),
+            (Date, "2024-00-10"),
+            (Date, "2024-04-31"),
+            (Date, "1900-02-29"),
+            (Date, "2024-1-01"),
+            (Date, "2024-01-01 "),
+            (Timestamp, "2026-12-03T10:00:00"),
+            (Timestamp, "2026-12-03T24:00:00Z"),
+            (Timestamp, "2026-12-03T10:60:00Z"),
+            (Timestamp, "2026-12-03T10:00:60Z"),
+            (Timestamp, "2026-12-03T10:00:00.Z"),
+            (Timestamp, "2026-12-03T10:00:00.1234567890Z"),
+            (Timestamp, "2026-12-03T10:00:00+24:00"),
+            (Timestamp, "2026-12-03T10:00:00+01:60"),
+            (Timestamp, "2026-12-03T10:00:00+0100"),
+            (Timestamp, "2026-02-30T10:00:00Z"),
+            (Uuid, "123e4567-e89b-12d3-a456-42661417400"),
+            (Uuid, "123e4567e89b12d3a45642661417400000"),
+            (Uuid, "123e4567-e89b-12d3-a456-42661417400g"),
+        ] {
+            assert_eq!(parse(ty, bad).unwrap_err(), invalid(ty), "{ty:?} {bad:?}");
+        }
+        for (ty, ok) in [
+            (Date, "2000-02-29"),
+            (Timestamp, "2026-12-03T23:59:59.123456789+05:30"),
+            (Timestamp, "2026-12-03T00:00:00-23:59"),
+            (Uuid, "123E4567-e89b-12d3-A456-426614174000"),
+        ] {
+            assert!(parse(ty, ok).is_ok(), "{ty:?} {ok:?}");
+        }
+    }
+
+    #[test]
+    fn defaults_and_nulls() {
+        let mut d = decl(VariableType::Integer);
+        d.default = Some("7".into());
+        assert!(matches!(
+            parse_value("V", &d, None),
+            Ok(ParamValue::Integer(7))
+        ));
+        assert!(matches!(
+            parse_value("V", &d, Some("8")),
+            Ok(ParamValue::Integer(8))
+        ));
+        d.default = None;
+        d.nullable = true;
+        assert!(matches!(parse_value("V", &d, None), Ok(ParamValue::Null)));
+        d.nullable = false;
+        assert_eq!(
+            parse_value("V", &d, None).unwrap_err(),
+            ValueError::Missing { name: "V".into() }
+        );
+    }
+
+    #[test]
+    fn secret_text_is_secret() {
+        let mut d = decl(VariableType::Text);
+        d.secret = true;
+        let v = parse_value("V", &d, Some("hunter2")).unwrap();
+        assert!(matches!(v, ParamValue::SecretText(_)));
+        let shown = format!("{v:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert_eq!(shown, "SecretText(<redacted>)");
+    }
+
+    fn inputs(pairs: &[(&str, &str)]) -> BTreeMap<String, SecretString> {
+        pairs
+            .iter()
+            .map(|&(k, v)| (k.to_owned(), SecretString::from(v)))
+            .collect()
+    }
+
+    #[test]
+    fn value_never_changes_sql() {
+        let script = "SELECT * FROM p WHERE name = {{NAME}}";
+        let p = pg(script).unwrap();
+        let decls = BTreeMap::from([("NAME".to_owned(), decl(VariableType::Text))]);
+        let evil = "x'; DROP TABLE t; --";
+        let vals = bind(&p, &decls, &inputs(&[("NAME", evil)])).unwrap();
+        assert_eq!(p.sql, "SELECT * FROM p WHERE name = $1");
+        assert!(!p.sql.contains("DROP"));
+        assert_eq!(vals.len(), 1);
+        assert!(matches!(&vals[0], ParamValue::Text(t) if t == evil));
+    }
+
+    #[test]
+    fn bind_follows_params_and_reports_missing_declaration() {
+        let p = super::parameterize(
+            super::MY,
+            super::PlaceholderStyle::Positional,
+            "SELECT {{A}}, {{B}}, {{A}}",
+        )
+        .unwrap();
+        let decls = BTreeMap::from([
+            ("A".to_owned(), decl(VariableType::Integer)),
+            ("B".to_owned(), decl(VariableType::Boolean)),
+        ]);
+        let vals = bind(&p, &decls, &inputs(&[("A", "1"), ("B", "false")])).unwrap();
+        assert!(matches!(
+            vals.as_slice(),
+            [
+                ParamValue::Integer(1),
+                ParamValue::Boolean(false),
+                ParamValue::Integer(1)
+            ]
+        ));
+        let err = bind(&p, &BTreeMap::new(), &inputs(&[])).unwrap_err();
+        assert_eq!(err, ValueError::Missing { name: "A".into() });
+    }
+
+    #[test]
+    fn errors_and_debug_hide_values() {
+        let err = parse(VariableType::Integer, "hunter2").unwrap_err();
+        assert!(!err.to_string().contains("hunter2"));
+        assert!(!format!("{err:?}").contains("hunter2"));
+        let mut d = decl(VariableType::Text);
+        d.secret = true;
+        let p = pg("SELECT {{A}}").unwrap();
+        let decls = BTreeMap::from([("A".to_owned(), d)]);
+        let vals = bind(&p, &decls, &inputs(&[("A", "hunter2")])).unwrap();
+        assert!(!format!("{vals:?}").contains("hunter2"));
+    }
+}

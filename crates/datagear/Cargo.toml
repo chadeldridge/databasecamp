@@ -21,6 +21,7 @@ serde = ["dep:serde"]
 sql = ["dep:sqlparser"]
 
 [dependencies]
+secrecy.workspace = true
 thiserror.workspace = true
 serde = { workspace = true, optional = true }
 sqlparser = { workspace = true, optional = true }
