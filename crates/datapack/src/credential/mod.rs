@@ -2,9 +2,10 @@
 //! names actually lives.
 //!
 //! Three stores are provided: [`KeyringStore`] (the OS keychain), [`MemoryStore`]
-//! (process-local, for tests and short-lived sessions) and [`VaultStore`], a passphrase-encrypted file used
-//! when no OS keychain is available. Secret values are held in
-//! [`SecretString`] and never appear in `Debug`, `Display` or error output.
+//! (process-local, for tests and short-lived sessions) and [`VaultStore`], a
+//! passphrase-encrypted file used when no OS keychain is available. Secret
+//! values are held in [`SecretString`] and never appear in `Debug`, `Display`
+//! or error output.
 
 mod keyring;
 mod memory;
