@@ -65,4 +65,4 @@ Release flow:
 2. A maintainer reviews and squash-merges the release PR.
 3. On that merge release-plz publishes the changed crates to crates.io in dependency order, tags them as `<package>-v<version>` and creates GitHub releases.
 
-`xtask` and `dbc-gui` are never released. The `release-check` gate runs `cargo publish --dry-run` in CI to catch packaging problems before a release.
+`xtask` and `dbc-gui` are never released. The `dbc` binary crate is also held back until its crates.io name is decided, because `dbc` is taken. Pushes to `main` that are not a merged release PR never publish. The `release-check` gate runs `cargo publish --dry-run` in CI to catch packaging problems before a release.
