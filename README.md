@@ -9,7 +9,7 @@ A secure, open-source database studio for the terminal, with native Linux and ma
 | DataPack | `crates/datapack` | Core engine |
 | DataGear | `crates/datagear` | Extension API for drivers, dialects and cloud providers |
 
-**Status:** Phase 1 (foundation) is complete: repo tooling and CI, plus the security core. DataGear provides access modes and a SQL statement classifier. DataPack provides the mode guard, connection profiles and credential storage. No database drivers or user interface exist yet; those arrive in later phases.
+**Status:** Phase 1 (foundation) is complete, with its follow-ups: repo tooling and CI, plus the security core. DataGear provides access modes, a SQL statement classifier and script variable templates. DataPack provides the mode guard, connection profiles, credential storage and the saved-scripts engine (script files, approvals, library trust and approved-run planning). The saved-scripts UI and execution arrive in Phase 2, along with the database drivers and user interface.
 
 Access modes (View, Edit, Manage, Admin) are a best-effort application safeguard, not a database permission. See [SECURITY.md](SECURITY.md).
 
