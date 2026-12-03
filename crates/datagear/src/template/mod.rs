@@ -26,8 +26,11 @@
 #[cfg(feature = "sql")]
 mod scan;
 
+mod value;
+
 #[cfg(feature = "sql")]
 pub use scan::parameterize;
+pub use value::{ParamValue, ValueError, VarDecl, VariableType, bind, parse_value};
 
 use thiserror::Error;
 
