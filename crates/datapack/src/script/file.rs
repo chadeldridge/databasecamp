@@ -74,6 +74,15 @@ pub enum ScriptError {
         /// What is wrong, without values.
         message: String,
     },
+    /// A library trust file is malformed. `line` is a line of the file;
+    /// `message` never contains a value from it.
+    #[error("invalid trust file: {message} (line {line})")]
+    Trust {
+        /// One-based line in the file.
+        line: usize,
+        /// What is wrong, without values.
+        message: String,
+    },
     /// A variable declaration is invalid.
     #[error(transparent)]
     Variable(#[from] ValueError),

@@ -271,7 +271,7 @@ mod trust {
     use std::fmt::Write as _;
 
     use datapack::script::{
-        ApprovalsFile, TrustState, TrustStore, effective_approvals, parse_approvals,
+        ApprovalsFile, ScriptError, TrustState, TrustStore, effective_approvals, parse_approvals,
     };
 
     const FP: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
@@ -401,5 +401,54 @@ mod trust {
         store.trust(&lib, &src).unwrap();
         let indirect = lib.join("..").join("lib");
         assert_eq!(store.state(&indirect, &src), TrustState::Trusted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_library_path_is_rejected() {
+        use std::os::unix::ffi::OsStrExt;
+        let (d, _lib, tf) = setup();
+        let bad = d.path().join(std::ffi::OsStr::from_bytes(b"lib\xff"));
+        std::fs::create_dir(&bad).unwrap();
+        let mut store = TrustStore::open(&tf, None).unwrap();
+        let err = store.trust(&bad, "").unwrap_err();
+        assert!(matches!(&err, ScriptError::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+        assert_eq!(store.state(&bad, ""), TrustState::Untrusted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn personal_dir_created_later_under_symlink_is_personal() {
+        let (d, _lib, tf) = setup();
+        let real = d.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let personal = link.join("scripts");
+        let store = TrustStore::open(&tf, Some(&personal)).unwrap();
+        std::fs::create_dir(&personal).unwrap();
+        assert_eq!(store.state(&real.join("scripts"), ""), TrustState::Personal);
+    }
+
+    #[test]
+    fn load_effective_approvals_ties_state_to_parsed_text() {
+        let (_d, lib, tf) = setup();
+        let mut store = TrustStore::open(&tf, None).unwrap();
+        let src = approvals_src(1);
+        let (st, f) = store.load_effective_approvals(&lib, &src).unwrap();
+        assert_eq!((st, f.approvals.len()), (TrustState::Untrusted, 0));
+        store.trust(&lib, &src).unwrap();
+        let (st, f) = store.load_effective_approvals(&lib, &src).unwrap();
+        assert_eq!((st, f.approvals.len()), (TrustState::Trusted, 1));
+        assert!(store.load_effective_approvals(&lib, "bogus = 1").is_err());
+    }
+
+    #[test]
+    fn corrupt_trust_file_error_is_trust_variant() {
+        let (_d, _lib, tf) = setup();
+        std::fs::create_dir_all(tf.parent().unwrap()).unwrap();
+        std::fs::write(&tf, "[[library]]\nbogus = 1\n").unwrap();
+        let err = TrustStore::open(&tf, None).unwrap_err();
+        assert!(matches!(err, ScriptError::Trust { .. }));
     }
 }
