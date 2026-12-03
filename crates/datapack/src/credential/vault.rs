@@ -56,7 +56,7 @@ impl VaultStore {
             passphrase: SecretString::from(passphrase.expose_secret()),
             table: Mutex::new(Table::new()),
         };
-        write_table(&store.path, &store.passphrase, &Table::new())?;
+        write_table(&store.path, &store.passphrase, &Table::new(), true)?;
         Ok(store)
     }
 
@@ -95,7 +95,7 @@ impl SecretStore for VaultStore {
     fn set(&self, key: &CredentialKey, secret: &SecretString) -> Result<(), StoreError> {
         let mut table = self.lock()?;
         let previous = table.insert(key.clone(), SecretString::from(secret.expose_secret()));
-        if let Err(e) = write_table(&self.path, &self.passphrase, &table) {
+        if let Err(e) = write_table(&self.path, &self.passphrase, &table, false) {
             // Keep memory consistent with what is on disk.
             match previous {
                 Some(p) => table.insert(key.clone(), p),
@@ -111,7 +111,7 @@ impl SecretStore for VaultStore {
         let removed = table
             .remove(key)
             .ok_or_else(|| StoreError::NotFound(key.clone()))?;
-        if let Err(e) = write_table(&self.path, &self.passphrase, &table) {
+        if let Err(e) = write_table(&self.path, &self.passphrase, &table, false) {
             table.insert(key.clone(), removed);
             return Err(e);
         }
@@ -173,7 +173,7 @@ fn decrypt_table(encrypted: &[u8], passphrase: &SecretString) -> Result<Table, S
             | DecryptError::KeyDecryptionFailed => StoreError::Unlock,
             _ => StoreError::Corrupt,
         })?;
-    let mut bytes = Zeroizing::new(Vec::new());
+    let mut bytes = Zeroizing::new(Vec::with_capacity(encrypted.len()));
     reader
         .read_to_end(&mut bytes)
         .map_err(|_| StoreError::Corrupt)?;
@@ -194,7 +194,14 @@ fn decrypt_table(encrypted: &[u8], passphrase: &SecretString) -> Result<Table, S
     Ok(table)
 }
 
-fn write_table(path: &Path, passphrase: &SecretString, table: &Table) -> Result<(), StoreError> {
+/// Encrypts `table` and atomically writes it to `path`. With `no_clobber`, an
+/// existing file is never replaced and `AlreadyExists` is returned instead.
+fn write_table(
+    path: &Path,
+    passphrase: &SecretString,
+    table: &Table,
+    no_clobber: bool,
+) -> Result<(), StoreError> {
     let encrypted = encrypt_table(table, passphrase)?;
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -207,7 +214,11 @@ fn write_table(path: &Path, passphrase: &SecretString, table: &Table) -> Result<
     set_private_mode(tmp.as_file())?;
     tmp.write_all(&encrypted)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
+    if no_clobber {
+        tmp.persist_noclobber(path).map_err(|e| e.error)?;
+    } else {
+        tmp.persist(path).map_err(|e| e.error)?;
+    }
     Ok(())
 }
 
@@ -234,4 +245,22 @@ fn set_private_mode(file: &fs::File) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn set_private_mode(_file: &fs::File) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_clobber_write_keeps_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.age");
+        std::fs::write(&path, b"existing").unwrap();
+        let pass = SecretString::from("p");
+        match write_table(&path, &pass, &Table::new(), true) {
+            Err(StoreError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists),
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+    }
 }
