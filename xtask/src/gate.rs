@@ -262,6 +262,25 @@ pub static GATES: &[Gate] = &[
         },
     },
     Gate {
+        name: "release-check",
+        description: "cargo publish dry run for publishable crates",
+        stages: &[Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        run: |_| {
+            crate::run::cargo(&[
+                "publish",
+                "--workspace",
+                "--dry-run",
+                "--locked",
+                "--exclude",
+                "xtask",
+                "--exclude",
+                "dbc-gui",
+            ])
+        },
+    },
+    Gate {
         name: "conventional",
         description: "Conventional Commits and branch names",
         stages: &[Stage::CommitMsg, Stage::PrePush, Stage::Ci],
