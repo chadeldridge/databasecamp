@@ -1,0 +1,21 @@
+[[connection]]
+name = "local-postgres"
+driver = "postgres"
+host = "localhost"
+port = 5432
+database = "app"
+user = "app"
+environment = "dev"
+credential = { kind = "keyring", key = "dbc/local-postgres" }
+
+[[connection]]
+name = "prod-cloudsql"
+driver = "postgres"
+host = "10.0.0.5"
+port = 5432
+database = "orders"
+user = "svc-dbc@example-project.iam"
+environment = "prod"
+default_mode = "view"
+max_mode = "edit"
+credential = { kind = "gcp-iam" }

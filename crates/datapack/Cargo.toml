@@ -16,7 +16,10 @@ keywords = ["database", "sql", "credentials", "session", "security"]
 name = "datapack"
 
 [dependencies]
-datagear.workspace = true
+datagear = { workspace = true, features = ["serde"] }
+serde.workspace = true
+toml.workspace = true
+directories.workspace = true
 thiserror.workspace = true
 
 [lints]
