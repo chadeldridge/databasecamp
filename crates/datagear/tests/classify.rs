@@ -235,3 +235,77 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn side_effecting_functions_are_unknown() {
+    check(&[
+        (
+            PG,
+            "SELECT set_config('default_transaction_read_only','off',false)",
+            &[Unknown],
+        ),
+        (PG, "SELECT nextval('s')", &[Unknown]),
+        (PG, "SELECT pg_terminate_backend(1)", &[Unknown]),
+        (PG, "SELECT lo_import('/etc/passwd')", &[Unknown]),
+        (PG, "SELECT * FROM dblink('x','y') AS t(a int)", &[Unknown]),
+        (PG, "SELECT pg_advisory_lock(1)", &[Unknown]),
+        (
+            PG,
+            "SELECT pg_catalog.set_config('a','b',false)",
+            &[Unknown],
+        ),
+        (PG, "SELECT SET_CONFIG('a','b',false)", &[Unknown]),
+        (PG, "SELECT pg_file_write('f','x',false)", &[Unknown]),
+        (
+            PG,
+            "SELECT 1 FROM t WHERE a IN (SELECT setval('s', 1))",
+            &[Unknown],
+        ),
+        (PG, "INSERT INTO t VALUES (nextval('s'))", &[Unknown]),
+        (MY, "SELECT GET_LOCK('x', 1)", &[Unknown]),
+        (MY, "SELECT release_all_locks()", &[Unknown]),
+        // No false positives on ordinary functions and subqueries.
+        (PG, "SELECT count(*) FROM t WHERE a IN (SELECT 1)", &[Read]),
+        (PG, "SELECT * FROM generate_series(1, 3)", &[Read]),
+        (PG, "SELECT * FROM nextval", &[Read]),
+    ]);
+}
+
+#[test]
+fn nested_writes_are_data_write() {
+    let cte = "(WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d)";
+    check(&[
+        (PG, &format!("SELECT * FROM {cte} x"), &[DataWrite]),
+        (PG, &format!("SELECT {cte}"), &[DataWrite]),
+        (
+            PG,
+            &format!("SELECT 1 FROM t WHERE a IN {cte}"),
+            &[DataWrite],
+        ),
+        (PG, &format!("SELECT 1 WHERE EXISTS {cte}"), &[DataWrite]),
+        (
+            PG,
+            &format!("SELECT 1 UNION SELECT * FROM {cte} x"),
+            &[DataWrite],
+        ),
+        (
+            PG,
+            &format!("UPDATE t SET a = 1 WHERE a IN {cte}"),
+            &[DataWrite],
+        ),
+        (
+            PG,
+            &format!("CREATE TABLE t2 AS SELECT * FROM {cte} x"),
+            &[Unknown],
+        ),
+    ]);
+}
+
+#[test]
+fn copy_to_file_is_unknown() {
+    check(&[
+        (PG, "COPY t TO '/tmp/x'", &[Unknown]),
+        (PG, "COPY (SELECT 1) TO '/tmp/x'", &[Unknown]),
+        (PG, "COPY t TO STDOUT", &[Read]),
+    ]);
+}

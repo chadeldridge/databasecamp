@@ -28,7 +28,7 @@ gear-gcp = { package = "dbc-gear-gcp", path = "crates/gears/gear-gcp", version =
 # Third-party crates: see the design spec; added only after approval.
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
-sqlparser = "0.64"
+sqlparser = { version = "0.64", features = ["visitor"] }
 proptest = "1.12"
 toml = "1.2"
 directories = "6.0"

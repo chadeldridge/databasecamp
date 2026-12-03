@@ -5,9 +5,9 @@
 
 pub use sqlparser;
 
-use sqlparser::ast::{
-    CopySource, CopyTarget, Query, SetExpr, Statement, TransactionAccessMode, TransactionMode,
-};
+mod effects;
+
+use sqlparser::ast::{CopyTarget, Statement, TransactionAccessMode, TransactionMode};
 use sqlparser::dialect::Dialect;
 use sqlparser::parser::Parser;
 
@@ -40,24 +40,58 @@ pub fn classify_sql(dialect: &dyn Dialect, script: &str) -> Vec<Classified> {
 }
 
 /// Classifies a single parsed statement.
+///
+/// The statement's own variant gives a base kind, which is then joined with
+/// what a walk of its nested queries and expressions finds: a call to a
+/// function with side effects makes it `Unknown`, and a nested data-modifying
+/// query or `SELECT ... INTO` adds `DataWrite` or `SchemaChange`.
 #[must_use]
 pub fn kind_of(stmt: &Statement) -> StatementKind {
+    let base = base_kind(stmt);
+    // `EXPLAIN` classifies its inner statement itself, since plain `EXPLAIN`
+    // runs nothing; `Unknown` cannot get any stricter.
+    if base == StatementKind::Unknown || matches!(stmt, Statement::Explain { .. }) {
+        return base;
+    }
+    let fx = effects::statement_effects(stmt);
+    if fx.side_effect_call {
+        return StatementKind::Unknown;
+    }
+    let nested = match (fx.writes, fx.creates) {
+        (false, false) => StatementKind::Read,
+        (true, false) => StatementKind::DataWrite,
+        (false, true) => StatementKind::SchemaChange,
+        // `DataWrite` and `SchemaChange` are incomparable (`Edit` permits one,
+        // `Manage` the other), so doing both fails closed to `Unknown`.
+        (true, true) => StatementKind::Unknown,
+    };
+    match (base, nested) {
+        (k, StatementKind::Read) | (StatementKind::Read, k) => k,
+        (a, b) if a == b => a,
+        _ => StatementKind::Unknown,
+    }
+}
+
+/// The kind a statement's variant implies, before its nested effects.
+fn base_kind(stmt: &Statement) -> StatementKind {
     use StatementKind::{DataWrite, Destructive, Read, SchemaChange, TransactionControl, Unknown};
     match stmt {
-        // `COPY ... TO/FROM PROGRAM` runs a shell command on the server.
+        // `COPY ... TO/FROM PROGRAM` runs a shell command on the server, and
+        // `COPY ... TO '<file>'` writes a file on it.
         Statement::Copy {
             target: CopyTarget::Program { .. },
             ..
-        } => Unknown,
-        Statement::Query(q)
+        }
         | Statement::Copy {
             to: true,
-            source: CopySource::Query(q),
+            target: CopyTarget::File { .. },
             ..
-        } => query_kind(q),
+        } => Unknown,
         Statement::Copy { to: false, .. } => DataWrite,
-        // sqlparser parses `DESCRIBE`/`DESC <table>` as `ExplainTable`.
-        Statement::Copy { .. } | Statement::ExplainTable { .. } => Read,
+        // A query's writes and `SELECT ... INTO`, including those in
+        // `COPY (<query>) TO`, are found by the walk. sqlparser parses
+        // `DESCRIBE`/`DESC <table>` as `ExplainTable`.
+        Statement::Query(_) | Statement::Copy { .. } | Statement::ExplainTable { .. } => Read,
         // `EXPLAIN ANALYZE` executes the statement; Postgres also accepts the
         // option form `EXPLAIN (ANALYZE) ...`, which sqlparser keeps in `options`.
         Statement::Explain {
@@ -240,49 +274,4 @@ fn is_show(s: &Statement) -> bool {
             | Statement::ShowCollation { .. }
             | Statement::Use(_)
     )
-}
-
-/// What a query does once its CTEs and set operations are taken into account.
-#[derive(Default)]
-struct Effects {
-    /// A data-modifying statement appears in the body or a CTE.
-    writes: bool,
-    /// A `SELECT ... INTO` creates a table.
-    creates: bool,
-}
-
-fn query_kind(q: &Query) -> StatementKind {
-    let mut fx = Effects::default();
-    scan_query(q, &mut fx);
-    match (fx.writes, fx.creates) {
-        (false, false) => StatementKind::Read,
-        (true, false) => StatementKind::DataWrite,
-        (false, true) => StatementKind::SchemaChange,
-        // `DataWrite` and `SchemaChange` are incomparable (`Edit` permits one,
-        // `Manage` the other), so a query doing both fails closed to `Unknown`.
-        (true, true) => StatementKind::Unknown,
-    }
-}
-
-fn scan_query(q: &Query, fx: &mut Effects) {
-    for cte in q.with.iter().flat_map(|w| &w.cte_tables) {
-        scan_query(&cte.query, fx);
-    }
-    scan_set_expr(&q.body, fx);
-}
-
-fn scan_set_expr(e: &SetExpr, fx: &mut Effects) {
-    // Exhaustive on purpose: a new `SetExpr` variant must be reviewed here.
-    match e {
-        SetExpr::Select(s) => fx.creates |= s.into.is_some(),
-        SetExpr::Query(q) => scan_query(q, fx),
-        SetExpr::SetOperation { left, right, .. } => {
-            scan_set_expr(left, fx);
-            scan_set_expr(right, fx);
-        }
-        SetExpr::Insert(_) | SetExpr::Update(_) | SetExpr::Delete(_) | SetExpr::Merge(_) => {
-            fx.writes = true;
-        }
-        SetExpr::Values(_) | SetExpr::Table(_) => {}
-    }
 }
