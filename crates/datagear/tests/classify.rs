@@ -4,19 +4,20 @@
 use datagear::StatementKind::{self, *};
 use datagear::sql::classify_sql;
 use datagear::sql::sqlparser::dialect::{
-    BigQueryDialect, Dialect, MySqlDialect, PostgreSqlDialect,
+    BigQueryDialect, Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
 };
 use proptest::prelude::*;
 
-const PG: &dyn Dialect = &PostgreSqlDialect {};
-const MY: &dyn Dialect = &MySqlDialect {};
-const BQ: &dyn Dialect = &BigQueryDialect {};
+const PG: &(dyn Dialect + Sync) = &PostgreSqlDialect {};
+const MY: &(dyn Dialect + Sync) = &MySqlDialect {};
+const BQ: &(dyn Dialect + Sync) = &BigQueryDialect {};
+const MS: &(dyn Dialect + Sync) = &MsSqlDialect {};
 
-fn kinds(d: &dyn Dialect, sql: &str) -> Vec<StatementKind> {
+fn kinds(d: &(dyn Dialect + Sync), sql: &str) -> Vec<StatementKind> {
     classify_sql(d, sql).into_iter().map(|c| c.kind).collect()
 }
 
-fn check(cases: &[(&dyn Dialect, &str, &[StatementKind])]) {
+fn check(cases: &[(&(dyn Dialect + Sync), &str, &[StatementKind])]) {
     for (d, sql, want) in cases {
         assert_eq!(kinds(*d, sql), *want, "{sql}");
     }
@@ -308,4 +309,207 @@ fn copy_to_file_is_unknown() {
         (PG, "COPY (SELECT 1) TO '/tmp/x'", &[Unknown]),
         (PG, "COPY t TO STDOUT", &[Read]),
     ]);
+}
+
+#[test]
+fn routines() {
+    check(&[
+        // A trigger runs code the classifier cannot see.
+        (
+            PG,
+            "CREATE TRIGGER tr AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            &[SchemaChange],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS int LANGUAGE SQL AS $$ SELECT 1 $$",
+            &[SchemaChange],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS 'DELETE FROM t'",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS 'SELECT 1; DROP TABLE t'",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT nextval(''s'')'",
+            &[Unknown],
+        ),
+        // The body is not SQL.
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ BEGIN RETURN 1; END $$",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS ''",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS 'SELEC 1'",
+            &[Unknown],
+        ),
+        // A body that defines another routine still has its body checked, to
+        // a fixed depth.
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql AS \
+             $a$ CREATE FUNCTION g() RETURNS void LANGUAGE sql AS 'DELETE FROM t' $a$",
+            &[Unknown],
+        ),
+        (
+            BQ,
+            "CREATE FUNCTION d.f(x INT64) RETURNS INT64 AS (x * 2)",
+            &[SchemaChange],
+        ),
+        (
+            BQ,
+            "CREATE FUNCTION d.f(x INT64) RETURNS INT64 AS ((SELECT nextval('s')))",
+            &[Unknown],
+        ),
+        (
+            BQ,
+            "CREATE FUNCTION d.f() RETURNS STRING LANGUAGE js AS \"return 'x';\"",
+            &[Unknown],
+        ),
+        (
+            MS,
+            "CREATE PROCEDURE p AS BEGIN SELECT 1; END",
+            &[SchemaChange],
+        ),
+        (
+            MS,
+            "CREATE PROCEDURE p AS BEGIN DELETE FROM t; END",
+            &[Unknown],
+        ),
+        (PG, "ALTER FUNCTION f() RENAME TO g", &[SchemaChange]),
+        (PG, "DROP FUNCTION f", &[Destructive]),
+        (PG, "DROP PROCEDURE p", &[Destructive]),
+    ]);
+}
+
+/// A function whose body is `EXPLAIN CREATE FUNCTION ...`, `levels` routine
+/// bodies deep. Plain `EXPLAIN` only reads, so only the depth cap applies.
+fn nested_routines(levels: usize) -> String {
+    let mut body = "SELECT 1".to_owned();
+    for l in 1..levels {
+        body = format!(
+            "EXPLAIN CREATE FUNCTION f{l}() RETURNS int LANGUAGE sql AS $b{l}$ {body} $b{l}$"
+        );
+    }
+    format!("CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $b$ {body} $b$")
+}
+
+#[test]
+fn routine_body_forms() {
+    check(&[
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END",
+            &[SchemaChange],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC DELETE FROM t; END",
+            &[Unknown],
+        ),
+        // No LANGUAGE: the string body is still checked.
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS void AS 'DELETE FROM t'",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS text LANGUAGE sql \
+             AS 'SELECT set_config(''a'', ''b'', false)'",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE PROCEDURE p() LANGUAGE sql AS $$DELETE FROM t$$",
+            &[Unknown],
+        ),
+        (
+            MY,
+            "CREATE PROCEDURE p() BEGIN DELETE FROM t; END",
+            &[Unknown],
+        ),
+        (
+            MY,
+            "CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1",
+            &[Unknown],
+        ),
+    ]);
+}
+
+#[test]
+fn routine_body_recursion_is_capped() {
+    check(&[
+        (PG, &nested_routines(1), &[SchemaChange]),
+        (PG, &nested_routines(4), &[SchemaChange]),
+        (PG, &nested_routines(5), &[Unknown]),
+        (PG, &nested_routines(8), &[Unknown]),
+    ]);
+}
+
+#[test]
+fn deep_nesting_is_unknown_not_a_crash() {
+    let parens = format!("SELECT {}1{}", "(".repeat(5000), ")".repeat(5000));
+    check(&[(PG, &parens, &[Unknown])]);
+    let explains = format!("{}SELECT 1", "EXPLAIN ".repeat(200));
+    check(&[(PG, &explains, &[Unknown])]);
+    let options = format!("{}SELECT 1", "EXPLAIN (ANALYZE) ".repeat(200));
+    check(&[(PG, &options, &[Unknown])]);
+    let describes = format!("{}t", "DESC FORMAT=JSON ".repeat(200));
+    check(&[(MY, &describes, &[Unknown])]);
+    // Parentheses inside literals and comments are not nesting.
+    let literal = format!("SELECT '{}' /* {} */", "(".repeat(5000), "(".repeat(5000));
+    check(&[(PG, &literal, &[Read])]);
+    // `DESC` in an ordinary `ORDER BY` is not an `EXPLAIN` chain.
+    let cols: Vec<String> = (0..40).map(|i| format!("c{i} DESC")).collect();
+    let order = format!("EXPLAIN SELECT a FROM t ORDER BY {}", cols.join(", "));
+    check(&[(PG, &order, &[Read])]);
+}
+
+#[test]
+fn deep_statement_nesting_is_unknown_not_a_crash() {
+    let ifs = format!("{}SELECT 1", "IF 1=1 ".repeat(200));
+    let atomic = format!(
+        "{}SELECT 1;{}",
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC ".repeat(100),
+        " END;".repeat(100)
+    );
+    let blocks = format!("{}SELECT 1; {}", "BEGIN ".repeat(200), "END ".repeat(200));
+    let prepares = format!("{}SELECT 1", "PREPARE p AS ".repeat(200));
+    let procs = format!(
+        "{}SELECT 1; {}",
+        "CREATE PROCEDURE p AS BEGIN ".repeat(200),
+        "END ".repeat(200)
+    );
+    check(&[
+        (MS, &ifs, &[Unknown]),
+        (PG, &atomic, &[Unknown]),
+        (BQ, &blocks, &[Unknown]),
+        (PG, &prepares, &[Unknown]),
+        (MS, &procs, &[Unknown]),
+    ]);
+}
+
+#[test]
+fn long_flat_expression_is_not_a_crash() {
+    let sum = format!("SELECT 1{}", " + 1".repeat(200_000));
+    check(&[(PG, &sum, &[Read])]);
 }
