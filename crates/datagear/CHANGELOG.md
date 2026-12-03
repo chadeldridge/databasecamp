@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.1](https://github.com/chadeldridge/databasecamp/compare/dbc-gear-v0.1.0...dbc-gear-v0.1.1) - 2026-12-03
+
+### Added
+
+- *(gear)* classify sql statements by access requirement ([#8](https://github.com/chadeldridge/databasecamp/pull/8))
+- *(gear)* add access modes and statement kinds ([#7](https://github.com/chadeldridge/databasecamp/pull/7))
+
+### Other
+
+- add licences, toolchain pin and repository hygiene files ([#1](https://github.com/chadeldridge/databasecamp/pull/1))
+- scaffold cargo workspace
