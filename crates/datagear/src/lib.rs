@@ -1,6 +1,6 @@
 //! DataGear: extension API for DataBaseCamp drivers, dialects and cloud providers.
 //!
-//! Phase 1 provides the types the security core is built on:
+//! Phase 1 and its follow-ups provide the types the security core is built on:
 //!
 //! - [`AccessMode`]: the View, Edit, Manage and Admin modes and what each permits.
 //! - [`StatementKind`]: the class of a statement, which decides the mode it needs.
@@ -16,16 +16,19 @@
 //! permission. Use database-level controls (read-only sessions, separate
 //! logins) where you need a guarantee. Known classifier limits:
 //!
-//! - A function with side effects called from a `SELECT` (for example
-//!   `set_config` or `nextval`) classifies as a read.
+//! - The side-effecting function list (for example `set_config`, `nextval`,
+//!   `pg_advisory_*`, `lo_*`, `dblink*`, `get_lock`) is a known list, not an
+//!   exhaustive one. A call to a listed function anywhere in a statement makes
+//!   it `Unknown`, so it requires Admin; an unlisted function with side effects
+//!   still classifies as a read.
+//! - As a consequence, DDL that merely mentions a listed function, such as
+//!   `CREATE TABLE t (id int DEFAULT nextval('s'))`, also needs Admin.
 //! - MySQL `LOAD DATA` classifies as `Unknown` (so it requires Admin), because
 //!   sqlparser 0.64 cannot parse it for MySQL.
-//! - `COPY t TO '<file>'` classifies as a read, although it writes a file on
-//!   the database server (PostgreSQL only allows it for superusers or members
-//!   of `pg_write_server_files`).
-//! - A data-modifying statement in a CTE nested below the top level of a
-//!   query (for example inside a subquery in `FROM`) classifies as a read.
-//!   PostgreSQL rejects that form, so it cannot run there.
+//! - `COPY ... TO '<file>'` classifies as `Unknown` (Admin only). `COPY ... TO
+//!   STDOUT` is a read.
+//! - Routine bodies are classified, and nesting is capped. Anything deeper
+//!   than the cap, or that cannot be parsed, fails closed as `Unknown`.
 //! - BigQuery and Snowflake scripting blocks (`BEGIN ... END`) classify as
 //!   `Unknown`, so only Admin may run them.
 

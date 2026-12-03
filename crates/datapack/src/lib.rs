@@ -4,13 +4,24 @@
 //!
 //! - [`config`]: connection profiles loaded from TOML; secrets are never stored in them.
 //! - [`credential`]: secret stores (OS keychain, encrypted vault file, in-memory).
-//! - [`script`]: saved script files with `{{name}}` variable declarations.
-//! - [`guard`]: statement authorization against the current access mode, and the
-//!   mode state machine (ceiling, escalation, idle revert).
+//! - [`script`]: saved script files with `{{name}}` variable declarations, script
+//!   fingerprints, approvals, and trust for shared script libraries.
+//! - [`guard`]: statement authorization against the current access mode, the
+//!   mode state machine (ceiling, escalation, idle revert), and planning of
+//!   approved runs.
 //!
 //! Access modes are a best-effort application safeguard, not a database
 //! permission. A statement the classifier cannot see through, such as a
 //! `SELECT` that calls a side-effecting function, may still change data.
+//!
+//! Approvals and library trust are application safeguards, not permissions.
+//! The files that hold them are user-editable, so a local user can alter them.
+//! A shared library's `approvals.toml` applies only after the user runs
+//! `trust` on it, and any change to that file requires trusting it again.
+//!
+//! Sessions (Phase 2) must classify scripts with [`guard::classify_checked`]
+//! rather than calling the dialect directly, and plan runs with
+//! [`guard::plan_run`].
 
 pub mod config;
 pub mod credential;
