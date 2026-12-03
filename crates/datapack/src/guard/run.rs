@@ -621,6 +621,80 @@ mod tests {
     }
 
     #[test]
+    fn approval_for_other_connection_denied() {
+        let p = profile("admin", "");
+        let a = parse_approvals(&format!(
+            r#"
+            [[approval]]
+            script = "s.sql"
+            fingerprint = "{FP}"
+            modes = ["view"]
+            connections = ["other"]
+            approved_by = "Pat"
+            approved_at = 2026-12-03T10:00:00Z
+            "#
+        ))
+        .unwrap()
+        .approvals;
+        let err = plan_run(
+            App::Studio,
+            AccessMode::View,
+            &p,
+            &classify("DELETE FROM t"),
+            Some(&fp()),
+            &a,
+        )
+        .unwrap_err();
+        assert!(matches!(err, RunDenied::NotPermitted(_)), "{err:?}");
+    }
+
+    #[test]
+    fn scout_read_and_unknown_approved_unverified() {
+        use StatementKind::{Read, Unknown};
+        let p = profile("admin", "");
+        let a = approvals(FP, r#"["view"]"#);
+        let stmts = kinds(&[Read, Unknown]);
+        let plan = plan_run(App::Scout, AccessMode::View, &p, &stmts, Some(&fp()), &a).unwrap();
+        assert_eq!(plan.login_mode, AccessMode::View);
+        assert!(!plan.approval.unwrap().verified);
+    }
+
+    #[test]
+    fn unknown_with_write_capped_at_edit() {
+        use StatementKind::{DataWrite, Unknown};
+        let p = profile("edit", "");
+        let a = approvals(FP, r#"["view"]"#);
+        let stmts = kinds(&[Unknown, DataWrite]);
+        let plan = plan_run(App::Studio, AccessMode::View, &p, &stmts, Some(&fp()), &a).unwrap();
+        assert_eq!(plan.login_mode, AccessMode::Edit);
+        assert!(!plan.approval.unwrap().verified);
+    }
+
+    #[test]
+    fn db_guard_off_in_profile_stays_off() {
+        let p = profile("view", "db_guard = false");
+        let plan = plan_run(
+            App::Studio,
+            AccessMode::View,
+            &p,
+            &classify("SELECT 1"),
+            None,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(plan.login_mode, AccessMode::View);
+        assert!(!plan.db_guard);
+    }
+
+    #[test]
+    fn empty_script_runs_in_session_mode() {
+        let p = profile("admin", "");
+        let plan = plan_run(App::Studio, AccessMode::Edit, &p, &[], None, &[]).unwrap();
+        assert_eq!(plan.login_mode, AccessMode::Edit);
+        assert!(plan.approval.is_none());
+    }
+
+    #[test]
     fn required_mode_table() {
         use StatementKind::{
             DataWrite, Destructive, Read, SchemaChange, TransactionControl, Unknown,
