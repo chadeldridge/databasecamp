@@ -266,3 +266,140 @@ mod approvals {
         assert!(!err.contains("SECRETISH"), "{err}");
     }
 }
+
+mod trust {
+    use std::fmt::Write as _;
+
+    use datapack::script::{
+        ApprovalsFile, TrustState, TrustStore, effective_approvals, parse_approvals,
+    };
+
+    const FP: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+    fn approvals_src(n: usize) -> String {
+        let mut s = String::new();
+        for i in 0..n {
+            let _ = write!(
+                s,
+                "[[approval]]\nscript = \"s{i}.sql\"\nfingerprint = \"{FP}\"\nmodes = [\"view\"]\nconnections = [\"c\"]\napproved_by = \"x\"\napproved_at = 2026-12-03T10:00:00Z\n\n"
+            );
+        }
+        s
+    }
+
+    fn setup() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let lib = d.path().join("lib");
+        std::fs::create_dir(&lib).unwrap();
+        let tf = d.path().join("data").join("trust.toml");
+        (d, lib, tf)
+    }
+
+    fn effective(state: &TrustState, src: &str) -> ApprovalsFile {
+        effective_approvals(state, parse_approvals(src).unwrap())
+    }
+
+    #[test]
+    fn untrusted_library_has_no_approvals() {
+        let (_d, lib, tf) = setup();
+        let store = TrustStore::open(&tf, None).unwrap();
+        let src = approvals_src(1);
+        let st = store.state(&lib, &src);
+        assert_eq!(st, TrustState::Untrusted);
+        assert!(effective(&st, &src).approvals.is_empty());
+    }
+
+    #[test]
+    fn trusted_library_keeps_approvals() {
+        let (_d, lib, tf) = setup();
+        let mut store = TrustStore::open(&tf, None).unwrap();
+        let src = approvals_src(1);
+        store.trust(&lib, &src).unwrap();
+        let st = store.state(&lib, &src);
+        assert_eq!(st, TrustState::Trusted);
+        assert_eq!(effective(&st, &src).approvals.len(), 1);
+        // Survives a reopen.
+        let again = TrustStore::open(&tf, None).unwrap();
+        assert_eq!(again.state(&lib, &src), TrustState::Trusted);
+    }
+
+    #[test]
+    fn edited_approvals_need_retrust() {
+        let (_d, lib, tf) = setup();
+        let mut store = TrustStore::open(&tf, None).unwrap();
+        let old = approvals_src(1);
+        store.trust(&lib, &old).unwrap();
+        let new = approvals_src(2);
+        let st = store.state(&lib, &new);
+        assert_eq!(
+            st,
+            TrustState::Changed {
+                previous: old.clone()
+            }
+        );
+        assert!(effective(&st, &new).approvals.is_empty());
+        store.trust(&lib, &new).unwrap();
+        assert_eq!(store.state(&lib, &new), TrustState::Trusted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trust_file_mode_is_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, lib, tf) = setup();
+        let mut store = TrustStore::open(&tf, None).unwrap();
+        store.trust(&lib, &approvals_src(1)).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&tf), 0o600);
+        assert_eq!(mode(tf.parent().unwrap()), 0o700);
+    }
+
+    #[test]
+    fn untrust_removes_entry() {
+        let (_d, lib, tf) = setup();
+        let mut store = TrustStore::open(&tf, None).unwrap();
+        let src = approvals_src(1);
+        store.trust(&lib, &src).unwrap();
+        store.untrust(&lib).unwrap();
+        assert_eq!(store.state(&lib, &src), TrustState::Untrusted);
+        let again = TrustStore::open(&tf, None).unwrap();
+        assert_eq!(again.state(&lib, &src), TrustState::Untrusted);
+    }
+
+    #[test]
+    fn personal_library_needs_no_trust() {
+        let (d, lib, tf) = setup();
+        let store = TrustStore::open(&tf, Some(&lib)).unwrap();
+        assert_eq!(store.state(&lib, &approvals_src(1)), TrustState::Personal);
+        let other = d.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        assert_eq!(store.state(&other, ""), TrustState::Untrusted);
+    }
+
+    #[test]
+    fn missing_library_is_untrusted_and_cannot_be_trusted() {
+        let (d, _lib, tf) = setup();
+        let mut store = TrustStore::open(&tf, None).unwrap();
+        let gone = d.path().join("gone");
+        assert_eq!(store.state(&gone, ""), TrustState::Untrusted);
+        assert!(store.trust(&gone, "").is_err());
+    }
+
+    #[test]
+    fn corrupt_trust_file_is_an_error() {
+        let (_d, _lib, tf) = setup();
+        std::fs::create_dir_all(tf.parent().unwrap()).unwrap();
+        std::fs::write(&tf, "[[library]]\nbogus = 1\n").unwrap();
+        assert!(TrustStore::open(&tf, None).is_err());
+    }
+
+    #[test]
+    fn paths_are_canonicalised() {
+        let (_d, lib, tf) = setup();
+        let mut store = TrustStore::open(&tf, None).unwrap();
+        let src = approvals_src(1);
+        store.trust(&lib, &src).unwrap();
+        let indirect = lib.join("..").join("lib");
+        assert_eq!(store.state(&indirect, &src), TrustState::Trusted);
+    }
+}
