@@ -56,12 +56,15 @@ pub enum StoreError {
     /// No secret is stored under this key.
     #[error("no secret stored for key `{0}`")]
     NotFound(CredentialKey),
-    /// The key name is empty or contains control characters.
+    /// The key name is empty, contains control characters, or is rejected by the backend.
     #[error("invalid credential key: must be non-empty and free of control characters")]
     InvalidKey,
     /// The passphrase is wrong, so the vault could not be decrypted.
     #[error("could not unlock the vault: wrong passphrase")]
     Unlock,
+    /// The vault's scrypt work factor exceeds what this machine accepts.
+    #[error("the vault's scrypt work factor exceeds what this machine accepts")]
+    WorkFactor,
     /// The store cannot be used right now (for example a poisoned lock).
     #[error("secret store unavailable: {0}")]
     Unavailable(String),
