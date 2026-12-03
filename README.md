@@ -19,7 +19,7 @@ Initial targets: PostgreSQL, MySQL, MongoDB and BigQuery, with first-class Googl
 
 ```sh
 cargo build
-cargo run -p dbc
+cargo run -p databasecamp
 cargo run -p dbc-scout
 ```
 

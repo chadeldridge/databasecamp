@@ -63,6 +63,6 @@ Release flow:
 
 1. Merging a PR to `main` triggers release-plz, which opens or updates a release PR labelled `release`. It bumps versions per crate from the commit history and from public API changes found by `cargo-semver-checks`, and updates each crate's `CHANGELOG.md`.
 2. A maintainer reviews and squash-merges the release PR.
-3. On that merge release-plz publishes the changed crates to crates.io in dependency order, tags them as `<package>-v<version>` and creates GitHub releases.
+3. On that merge release-plz tags the changed crates as `<package>-v<version>` and creates GitHub releases. Nothing is published to crates.io.
 
-`xtask` and `dbc-gui` are never released. The `dbc` binary crate is also held back until its crates.io name is decided, because `dbc` is taken. Pushes to `main` that are not a merged release PR never publish. The `release-check` gate runs `cargo publish --dry-run` in CI to catch packaging problems before a release.
+`xtask` and `dbc-gui` are never released. The studio package is named `databasecamp` and installs the `dbc` binary. Pushes to `main` that are not a merged release PR never publish. The `release-check` gate runs `cargo publish --dry-run` in CI to catch packaging problems before a release, even though nothing is published.
