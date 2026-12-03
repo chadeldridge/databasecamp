@@ -1,7 +1,7 @@
 //! Fail-closed wrapper around [`Dialect::classify`].
 
 use datagear::sql::sqlparser::dialect::GenericDialect;
-use datagear::sql::sqlparser::tokenizer::{Token, Tokenizer};
+use datagear::sql::sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
 use datagear::{Classified, Dialect, StatementKind};
 
 /// Classifies `script` with `dialect`, enforcing the dialect contract.
@@ -25,12 +25,19 @@ pub fn classify_checked(dialect: &dyn Dialect, script: &str) -> Vec<Classified> 
     stmts
 }
 
-/// True unless `script` consists solely of whitespace and comments.
+/// True unless `script` consists solely of whitespace and plain comments.
+///
+/// Block comments opening with `!` (MySQL executable comments) or `+`
+/// (optimizer hints) count as content.
 fn has_content(script: &str) -> bool {
     match Tokenizer::new(&GenericDialect {}, script).tokenize() {
-        Ok(tokens) => tokens
-            .iter()
-            .any(|t| !matches!(t, Token::Whitespace(_) | Token::EOF)),
+        Ok(tokens) => tokens.iter().any(|t| match t {
+            Token::Whitespace(Whitespace::MultiLineComment(c)) => {
+                c.starts_with('!') || c.starts_with('+')
+            }
+            Token::Whitespace(_) | Token::EOF => false,
+            _ => true,
+        }),
         Err(_) => true,
     }
 }
@@ -63,6 +70,14 @@ mod tests {
         );
         assert!(classify_checked(&Silent, "  -- note\n/* x */ ").is_empty());
         assert!(classify_checked(&Silent, "").is_empty());
+    }
+
+    #[test]
+    fn executable_and_odd_comments_are_pinned() {
+        for sql in ["/*!50000 DROP TABLE t */", "/*+ hint */", ";", "# comment"] {
+            assert_eq!(classify_checked(&Silent, sql).len(), 1, "{sql}");
+        }
+        assert!(classify_checked(&Silent, "/* a */ -- b\n").is_empty());
     }
 
     #[test]
