@@ -457,9 +457,9 @@ mod trust {
 }
 
 mod prepared {
-    use datagear::StatementKind::{DataWrite, Unknown};
+    use datagear::StatementKind::{DataWrite, Read, Unknown};
     use datapack::guard::classify_checked;
-    use datapack::script::{fingerprint, load_script, prepare};
+    use datapack::script::{ScriptError, fingerprint, load_script, prepare};
 
     use super::SqlDialect;
 
@@ -495,5 +495,27 @@ mod prepared {
         let d = SqlDialect::postgres();
         let script = load_script(DELETE, &d).unwrap();
         assert_eq!(kinds(&classify_checked(&d, &script.file.body)), [Unknown]);
+    }
+
+    #[test]
+    fn variables_need_a_single_statement() {
+        let src = "-- dbc:script\n-- name = \"x\"\n-- [vars.A]\n-- type = \"text\"\nSELECT {{A}}; SELECT 1\n";
+        let d = SqlDialect::postgres();
+        let err = prepare(load_script(src, &d).unwrap(), &d).unwrap_err();
+        assert!(
+            matches!(err, ScriptError::MultiStatementVariables { statements: 2 }),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "scripts with variables must contain a single statement (found 2)"
+        );
+    }
+
+    #[test]
+    fn multi_statement_without_variables_is_fine() {
+        let d = SqlDialect::postgres();
+        let p = prepare(load_script("SELECT 1; SELECT 2\n", &d).unwrap(), &d).unwrap();
+        assert_eq!(kinds(p.statements()), [Read, Read]);
     }
 }
