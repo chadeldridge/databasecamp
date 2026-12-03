@@ -666,7 +666,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dbc"
+name = "databasecamp"
 version = "0.1.0"
 dependencies = [
  "dbc-tui",
