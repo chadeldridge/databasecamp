@@ -1,16 +1,18 @@
 //! Secret storage: where the secret a [`CredentialRef`](crate::config::CredentialRef)
 //! names actually lives.
 //!
-//! Two stores are provided: [`MemoryStore`] (process-local, for tests and
-//! short-lived sessions) and [`VaultStore`], a passphrase-encrypted file used
+//! Three stores are provided: [`KeyringStore`] (the OS keychain), [`MemoryStore`]
+//! (process-local, for tests and short-lived sessions) and [`VaultStore`], a passphrase-encrypted file used
 //! when no OS keychain is available. Secret values are held in
 //! [`SecretString`] and never appear in `Debug`, `Display` or error output.
 
+mod keyring;
 mod memory;
 mod vault;
 
 use std::fmt;
 
+pub use keyring::KeyringStore;
 pub use memory::MemoryStore;
 pub use secrecy::{ExposeSecret, SecretString};
 pub use vault::VaultStore;
