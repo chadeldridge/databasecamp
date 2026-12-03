@@ -156,6 +156,16 @@ fn transactions() {
             "SAVEPOINT s; RELEASE SAVEPOINT s; ROLLBACK",
             &[TransactionControl; 3],
         ),
+        (
+            PG,
+            "BEGIN ISOLATION LEVEL SERIALIZABLE",
+            &[TransactionControl],
+        ),
+        (PG, "BEGIN READ ONLY", &[TransactionControl]),
+        // READ WRITE lifts a read-only session default, like SET TRANSACTION.
+        (PG, "BEGIN READ WRITE", &[SchemaChange]),
+        (PG, "START TRANSACTION READ WRITE", &[SchemaChange]),
+        (MY, "START TRANSACTION READ WRITE", &[SchemaChange]),
     ]);
 }
 

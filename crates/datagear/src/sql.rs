@@ -5,7 +5,9 @@
 
 pub use sqlparser;
 
-use sqlparser::ast::{CopySource, CopyTarget, Query, SetExpr, Statement};
+use sqlparser::ast::{
+    CopySource, CopyTarget, Query, SetExpr, Statement, TransactionAccessMode, TransactionMode,
+};
 use sqlparser::dialect::Dialect;
 use sqlparser::parser::Parser;
 
@@ -73,6 +75,16 @@ pub fn kind_of(stmt: &Statement) -> StatementKind {
             } else {
                 Read
             }
+        }
+        // `BEGIN`/`START TRANSACTION READ WRITE` lifts a read-only session
+        // default for that transaction, like `SET TRANSACTION READ WRITE`.
+        // Only `StartTransaction` carries modes; `Commit`/`Rollback` do not.
+        Statement::StartTransaction { modes, .. }
+            if modes.contains(&TransactionMode::AccessMode(
+                TransactionAccessMode::ReadWrite,
+            )) =>
+        {
+            SchemaChange
         }
         s if is_data_write(s) => DataWrite,
         s if is_schema_change(s) => SchemaChange,
