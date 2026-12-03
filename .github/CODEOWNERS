@@ -1,0 +1,7 @@
+*                                   @chadeldridge
+/.github/                           @chadeldridge
+/deny.toml                          @chadeldridge
+/xtask/                             @chadeldridge
+/crates/datapack/src/guard/         @chadeldridge
+/crates/datapack/src/credential/    @chadeldridge
+/crates/gears/gear-gcp/             @chadeldridge

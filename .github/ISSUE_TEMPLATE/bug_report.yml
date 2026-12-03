@@ -1,0 +1,92 @@
+name: Bug Report
+description: Something isn't working correctly.
+labels: ["bug"]
+body:
+  - type: checkboxes
+    attributes:
+      label: Pre-flight checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I am using the latest released version.
+          required: true
+
+  - type: dropdown
+    attributes:
+      label: Product
+      options:
+        - dbc
+        - datascout
+    validations:
+      required: true
+
+  - type: input
+    attributes:
+      label: Version
+      description: Run `dbc --version`
+      placeholder: "dbc 0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    attributes:
+      label: Rust version
+      description: Run `rustc --version`
+      placeholder: "rustc 1.95.0 (59807616e 2026-04-14)"
+    validations:
+      required: true
+
+  - type: dropdown
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+    validations:
+      required: true
+
+  - type: input
+    attributes:
+      label: Database / cloud
+      description: Database engine and version, or cloud service, involved.
+      placeholder: "PostgreSQL 17 / GCP Cloud SQL"
+    validations:
+      required: true
+
+  - type: input
+    attributes:
+      label: Installation method
+      placeholder: "cargo install / GitHub release / built from source"
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands run, in order. Do not include credentials.
+      placeholder: |
+        1. Run `dbc ...`
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Expected behavior
+      description: What should have happened?
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Include any error output.
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Additional context
+      description: Anything else that might be relevant, such as screenshots or terminal output.
+    validations:
+      required: false
