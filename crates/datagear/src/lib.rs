@@ -17,6 +17,14 @@
 //!   `set_config` or `nextval`) classifies as a read.
 //! - MySQL `LOAD DATA` classifies as `Unknown` (so it requires Admin), because
 //!   sqlparser 0.64 cannot parse it for MySQL.
+//! - `COPY t TO '<file>'` classifies as a read, although it writes a file on
+//!   the database server (PostgreSQL only allows it for superusers or members
+//!   of `pg_write_server_files`).
+//! - A data-modifying statement in a CTE nested below the top level of a
+//!   query (for example inside a subquery in `FROM`) classifies as a read.
+//!   PostgreSQL rejects that form, so it cannot run there.
+//! - BigQuery and Snowflake scripting blocks (`BEGIN ... END`) classify as
+//!   `Unknown`, so only Admin may run them.
 
 mod dialect;
 mod error;

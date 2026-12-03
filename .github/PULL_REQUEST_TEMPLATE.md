@@ -12,7 +12,7 @@ Closes #
 - [ ] Documentation / tooling only
 
 > The PR title and description become the squash commit. Both must follow
-> [Conventional Commits](https://www.conventionalcommits.org/), and body lines
+> [Conventional Commits](https://www.conventionalcommits.org/), and the title
 > must be 100 characters or fewer.
 
 ## Breaking changes

@@ -4,6 +4,9 @@ git_release_enable = true
 semver_check = true
 pr_labels = ["release"]
 publish_timeout = "10m"
+# Publish only when a release PR (branch `release-plz-*`) is merged, not on
+# every push to main.
+release_always = false
 
 [[package]]
 name = "xtask"
@@ -11,4 +14,10 @@ release = false
 
 [[package]]
 name = "dbc-gui"
+release = false
+
+# The crates.io name `dbc` belongs to another project. Keep the binary out of
+# releases until its published crate name is decided.
+[[package]]
+name = "dbc"
 release = false

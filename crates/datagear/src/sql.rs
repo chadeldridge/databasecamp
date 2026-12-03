@@ -70,12 +70,23 @@ pub fn kind_of(stmt: &Statement) -> StatementKind {
                 .iter()
                 .flatten()
                 .any(|o| o.name.value.eq_ignore_ascii_case("analyze"));
-            if *analyze || analyze_opt {
-                kind_of(statement)
-            } else {
-                Read
+            // Plain `EXPLAIN` only plans, but an inner statement this module
+            // cannot classify (such as a scripting block) still fails closed.
+            match kind_of(statement) {
+                inner if *analyze || analyze_opt => inner,
+                Unknown => Unknown,
+                _ => Read,
             }
         }
+        // BigQuery and Snowflake parse a scripting block (`BEGIN <stmts>; END`,
+        // optionally with `EXCEPTION WHEN ...`) as `StartTransaction` carrying
+        // the nested statements, which then run. Fail closed rather than let
+        // a block pass as transaction control.
+        Statement::StartTransaction {
+            statements,
+            exception,
+            ..
+        } if !statements.is_empty() || exception.is_some() => Unknown,
         // `BEGIN`/`START TRANSACTION READ WRITE` lifts a read-only session
         // default for that transaction, like `SET TRANSACTION READ WRITE`.
         // Only `StartTransaction` carries modes; `Commit`/`Rollback` do not.

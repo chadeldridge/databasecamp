@@ -170,6 +170,27 @@ fn transactions() {
 }
 
 #[test]
+fn scripting_blocks_are_unknown() {
+    check(&[
+        (BQ, "BEGIN DELETE FROM t WHERE true; END", &[Unknown]),
+        (BQ, "BEGIN DROP TABLE t; END;", &[Unknown]),
+        (
+            BQ,
+            "BEGIN SELECT 1; EXCEPTION WHEN ERROR THEN DROP TABLE t; END",
+            &[Unknown],
+        ),
+        // EXPLAIN does not run a block, but an unclassifiable inner statement
+        // still fails closed.
+        (BQ, "EXPLAIN BEGIN DROP TABLE t; END", &[Unknown]),
+        (
+            BQ,
+            "BEGIN; SELECT 1; COMMIT",
+            &[TransactionControl, Read, TransactionControl],
+        ),
+    ]);
+}
+
+#[test]
 fn unknown_and_empty() {
     check(&[
         (PG, "SELEC 1", &[Unknown]),
@@ -192,6 +213,21 @@ fn indices_follow_position() {
 }
 
 proptest! {
+    #[test]
+    fn writes_in_scripting_blocks_never_pass_as_reads(
+        stmt in prop::sample::select(vec![
+            "DROP TABLE t",
+            "DELETE FROM t WHERE true",
+            "UPDATE t SET a = 1 WHERE true",
+            "INSERT INTO t VALUES (1)",
+            "TRUNCATE TABLE t",
+        ]),
+    ) {
+        for c in classify_sql(BQ, &format!("BEGIN {stmt}; END")) {
+            prop_assert!(!matches!(c.kind, Read | TransactionControl), "{:?}", c);
+        }
+    }
+
     #[test]
     fn never_panics(s in any::<String>()) {
         for (i, c) in classify_sql(PG, &s).into_iter().enumerate() {

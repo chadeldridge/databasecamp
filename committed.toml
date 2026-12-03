@@ -4,6 +4,7 @@ subject_capitalized = false
 merge_commit = false
 no_fixup = true
 no_wip = true
-line_length = 100
-# The default of 50 would reject descriptive subjects; keep it in line with line_length.
+# 0 disables the body line check: Dependabot and release-plz PR bodies have long lines.
+line_length = 0
+# The default of 50 would reject descriptive subjects.
 subject_length = 100

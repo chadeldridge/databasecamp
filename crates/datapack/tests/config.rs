@@ -131,6 +131,33 @@ fn mode_credential_above_ceiling_is_invalid() {
 }
 
 #[test]
+fn invalid_credential_keys_are_rejected_without_echo() {
+    let cases = [
+        "[[connection]]\nname = \"a\"\ndriver = \"postgres\"\n\
+         credential = { kind = \"keyring\", key = \"\" }\n",
+        "[[connection]]\nname = \"a\"\ndriver = \"postgres\"\n\
+         credential = { kind = \"vault\", key = \"pg\\u0007bell\" }\n",
+        "[[connection]]\nname = \"a\"\ndriver = \"postgres\"\n\
+         credential = { kind = \"keyring\", key = \"pg\" }\n\
+         [connection.mode_credentials.view]\nkind = \"keyring\"\nkey = \"pg\\nbell\"\n",
+    ];
+    for toml in cases {
+        let err = parse_profiles(toml).unwrap_err();
+        match &err {
+            ConfigError::Invalid { profile, reason } => {
+                assert_eq!(profile, "a");
+                assert_eq!(
+                    reason,
+                    "credential key is empty or contains control characters"
+                );
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+        assert!(!err.to_string().contains("bell"), "{err}");
+    }
+}
+
+#[test]
 fn duplicate_names_rejected() {
     let toml = format!("{}{}", one(""), one(""));
     let err = parse_profiles(&toml).unwrap_err();
