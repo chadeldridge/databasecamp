@@ -15,6 +15,11 @@ pub fn run_hook(stage: Stage, args: Vec<String>) -> Result<(), GateError> {
     Ok(())
 }
 
+/// True when `output` contains `version` as a whole whitespace-delimited token.
+fn version_in(output: &str, version: &str) -> bool {
+    output.split_whitespace().any(|t| t == version)
+}
+
 /// True when `<bin> --version` output mentions the pinned version. Cargo
 /// subcommands are invoked through cargo, as some reject direct invocation.
 fn installed_at(bin: &str, version: &str) -> bool {
@@ -28,7 +33,7 @@ fn installed_at(bin: &str, version: &str) -> bool {
     };
     cmd.arg("--version")
         .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(version))
+        .is_ok_and(|o| version_in(&String::from_utf8_lossy(&o.stdout), version))
 }
 
 fn have_binstall() -> bool {
@@ -78,5 +83,17 @@ fn install_note(krate: &str) -> &'static str {
             " (release-plz 0.4.3 needs rustc 1.97 or newer; run `rustup update stable`)"
         }
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_token_matches_exactly() {
+        assert!(version_in("cargo-hack 0.6.46\n", "0.6.46"));
+        assert!(!version_in("cargo-hack 10.6.46", "0.6.46"));
+        assert!(!version_in("x 0.6.460", "0.6.46"));
     }
 }

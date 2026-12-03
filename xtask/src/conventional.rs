@@ -35,6 +35,11 @@ pub fn check_branch(name: &str) -> Result<(), ConventionalError> {
     if is_exempt(name) {
         return Ok(());
     }
+    if name.is_empty() {
+        return Err(ConventionalError(
+            "cannot determine the branch: detached HEAD; check out a branch first".to_string(),
+        ));
+    }
     let valid = name.split_once('/').is_some_and(|(ty, slug)| {
         // An optional numeric prefix is itself a valid slug segment, so the
         // slug rule alone covers `([0-9]+-)?[a-z0-9]+(-[a-z0-9]+)*`.
@@ -139,6 +144,12 @@ fn run_pull_request() -> Result<(), GateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_head_has_clear_message() {
+        let e = check_branch("").unwrap_err();
+        assert!(e.to_string().contains("detached HEAD"), "{e}");
+    }
 
     #[test]
     fn accepts_typed_branches() {

@@ -147,7 +147,10 @@ pub fn run(ctx: &Ctx) -> Result<(), GateError> {
             &labels,
         ));
     }
-    let numstat = run::output("git", &["diff", "--numstat", "origin/main...HEAD"])?;
+    let numstat = run::output(
+        "git",
+        &["diff", "--numstat", "--no-renames", "origin/main...HEAD"],
+    )?;
     verdicts.push(apply_exception(
         check_size(changed_lines(&numstat)),
         &labels,
