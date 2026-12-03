@@ -49,7 +49,8 @@ impl Approval {
     ///
     /// The fingerprint must be equal and `mode` listed. The profile must be
     /// named in `connections` or have an `environment` listed in
-    /// `environments`; with neither list set, the approval never applies.
+    /// `environments`; with neither list set, the approval never applies. Name and environment
+    /// comparison is case-sensitive.
     #[must_use]
     pub fn applies(&self, fp: &Fingerprint, mode: AccessMode, profile: &ConnectionProfile) -> bool {
         self.fingerprint == *fp

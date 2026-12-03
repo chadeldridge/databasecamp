@@ -76,15 +76,17 @@ fn type_name(ty: VariableType) -> &'static str {
 
 /// Computes the fingerprint of `script` for `dialect_id`.
 ///
-/// The hashed text is, joined by `\n`: `dbc-script-v1`, `dialect=<id>`, one
-/// `var <NAME> <type> nullable=<bool> secret=<bool> default=<value or ->` line
-/// per variable in name order, `---`, then the parameterised SQL with CRLF
+/// The hashed text is, joined by `\n`: `dbc-script-v2`, `dialect=<id>` (Rust
+/// debug-escaped), one `var <NAME> <type> nullable=<bool> secret=<bool>
+/// default=<none or some("value")>` line per variable in name order,
+/// `params=<NAME>,<NAME>,...` (the variable bound to each placeholder, in
+/// order), `---`, then the parameterised SQL with CRLF
 /// turned into LF and trailing spaces and tabs removed from each line. Nothing
 /// else is normalised, so any other edit changes the fingerprint. The header's
 /// name and description are not part of it.
 #[must_use]
 pub fn fingerprint(script: &Script, dialect_id: &str) -> Fingerprint {
-    let mut text = format!("dbc-script-v1\ndialect={dialect_id}\n");
+    let mut text = format!("dbc-script-v2\ndialect={dialect_id:?}\n");
     for (name, v) in &script.file.vars {
         let _ = writeln!(
             text,
@@ -92,9 +94,12 @@ pub fn fingerprint(script: &Script, dialect_id: &str) -> Fingerprint {
             type_name(v.ty),
             v.nullable,
             v.secret,
-            v.default.as_deref().unwrap_or("-"),
+            v.default
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |d| format!("some({d:?})")),
         );
     }
+    let _ = writeln!(text, "params={}", script.parameterized.params.join(","));
     text.push_str("---\n");
     text.push_str(&normalise(&script.parameterized.sql));
     let digest = Sha256::digest(text.as_bytes());

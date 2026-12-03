@@ -101,6 +101,14 @@ fn secret_non_text_rejected_at_load() {
     ));
 }
 
+#[test]
+fn secret_with_default_rejected_without_echo() {
+    let src = "-- dbc:script\n-- name = \"x\"\n-- [vars.P]\n-- type = \"text\"\n-- secret = true\n-- default = \"hunter2\"\nSELECT {{P}};\n";
+    let e = parse_script(src).unwrap_err();
+    assert!(matches!(e, ScriptError::Variable(_)));
+    assert!(!e.to_string().contains("hunter2"));
+}
+
 mod approvals {
     use datagear::AccessMode;
     use datapack::config::ConnectionProfile;
@@ -141,6 +149,55 @@ mod approvals {
         );
         assert_ne!(fp(BASE, "mysql"), base);
         assert_ne!(fp(&BASE.replace("FROM", " FROM"), "postgres"), base);
+    }
+
+    fn var(name: &str, extra: &str) -> String {
+        format!("-- [vars.{name}]\n-- type = \"text\"\n{extra}")
+    }
+
+    #[test]
+    fn fingerprint_binds_param_order() {
+        let h = "-- dbc:script\n-- name = \"x\"\n";
+        let decl = format!("{}{}", var("A", ""), var("B", ""));
+        let pg = |b: &str| format!("{h}{decl}{b}");
+        assert_ne!(
+            fp(&pg("UPDATE t SET r = {{A}} WHERE id = {{B}}"), "postgres"),
+            fp(&pg("UPDATE t SET r = {{B}} WHERE id = {{A}}"), "postgres")
+        );
+        assert_ne!(
+            fp(
+                &pg("SELECT 1 WHERE a = {{A}} OR b = {{A}}; SELECT {{B}}"),
+                "mysql"
+            ),
+            fp(
+                &pg("SELECT 1 WHERE a = {{A}} OR b = {{B}}; SELECT {{A}}"),
+                "mysql"
+            )
+        );
+    }
+
+    #[test]
+    fn fingerprint_is_unambiguous() {
+        let h = "-- dbc:script\n-- name = \"x\"\n";
+        let forged = format!(
+            "{h}{}SELECT {{{{A}}}}",
+            var(
+                "A",
+                "-- default = \"x\\n var B text nullable=false secret=false default=y\"\n"
+            )
+        );
+        let a = fp(&forged, "postgres");
+        let b = fp(
+            &format!("{h}{}SELECT {{{{A}}}}", var("A", "-- default = \"x\"\n")),
+            "postgres",
+        );
+        assert_ne!(a, b);
+        let dash = fp(
+            &format!("{h}{}SELECT {{{{A}}}}", var("A", "-- default = \"-\"\n")),
+            "postgres",
+        );
+        let none = fp(&format!("{h}{}SELECT {{{{A}}}}", var("A", "")), "postgres");
+        assert_ne!(dash, none);
     }
 
     fn profile(name: &str, env: Option<&str>) -> ConnectionProfile {
