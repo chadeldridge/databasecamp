@@ -26,6 +26,8 @@ gear-mongodb = { package = "dbc-gear-mongodb", path = "crates/gears/gear-mongodb
 gear-bigquery = { package = "dbc-gear-bigquery", path = "crates/gears/gear-bigquery", version = "0.1.0" }
 gear-gcp = { package = "dbc-gear-gcp", path = "crates/gears/gear-gcp", version = "0.1.0" }
 # Third-party crates: see the design spec; added only after approval.
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
