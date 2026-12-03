@@ -335,7 +335,6 @@ mod values {
         for (ty, bad) in [
             (Integer, " 1"),
             (Integer, "1.0"),
-            (Integer, ""),
             (Number, "NaN"),
             (Number, "inf"),
             (Number, "-infinity"),
@@ -462,5 +461,89 @@ mod values {
         let decls = BTreeMap::from([("A".to_owned(), d)]);
         let vals = bind(&p, &decls, &inputs(&[("A", "hunter2")])).unwrap();
         assert!(!format!("{vals:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn secret_requires_text() {
+        for ty in [VariableType::Integer, VariableType::Uuid] {
+            let mut d = decl(ty);
+            d.secret = true;
+            let err = ValueError::SecretRequiresText { name: "V".into() };
+            assert_eq!(d.validate("V").unwrap_err(), err);
+            assert_eq!(parse_value("V", &d, Some("1")).unwrap_err(), err);
+            assert_eq!(parse_value("V", &d, None).unwrap_err(), err);
+        }
+    }
+
+    #[test]
+    fn decl_debug_redacts_secret_default() {
+        let mut d = decl(VariableType::Text);
+        d.secret = true;
+        d.default = Some("hunter2".into());
+        assert!(!format!("{d:?}").contains("hunter2"));
+        d.secret = false;
+        assert!(format!("{d:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn empty_input() {
+        let mut d = decl(VariableType::Integer);
+        d.default = Some("7".into());
+        d.nullable = true;
+        assert!(matches!(
+            parse_value("V", &d, Some("")),
+            Ok(ParamValue::Null)
+        ));
+        let date = decl(VariableType::Date);
+        assert_eq!(
+            parse_value("V", &date, Some("")).unwrap_err(),
+            ValueError::NullNotAllowed { name: "V".into() }
+        );
+        let text = decl(VariableType::Text);
+        assert!(
+            matches!(parse_value("V", &text, Some("")), Ok(ParamValue::Text(t)) if t.is_empty())
+        );
+        let mut secret = decl(VariableType::Text);
+        secret.secret = true;
+        assert!(matches!(
+            parse_value("V", &secret, Some("")),
+            Ok(ParamValue::SecretText(_))
+        ));
+    }
+
+    #[test]
+    fn integer_and_number_edges() {
+        assert_eq!(
+            parse(VariableType::Number, "1e400").unwrap_err(),
+            invalid(VariableType::Number)
+        );
+        assert!(matches!(
+            parse(VariableType::Integer, "+5"),
+            Ok(ParamValue::Integer(5))
+        ));
+        assert!(matches!(
+            parse(VariableType::Integer, "-0"),
+            Ok(ParamValue::Integer(0))
+        ));
+    }
+
+    #[test]
+    fn bind_uses_default_for_absent_input() {
+        let p = pg("SELECT {{A}}").unwrap();
+        let mut d = decl(VariableType::Integer);
+        d.default = Some("3".into());
+        let decls = BTreeMap::from([("A".to_owned(), d)]);
+        let vals = bind(&p, &decls, &inputs(&[])).unwrap();
+        assert!(matches!(vals.as_slice(), [ParamValue::Integer(3)]));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn parse_never_panics(input in ".*") {
+            use VariableType::*;
+            for ty in [Text, Integer, Number, Boolean, Date, Timestamp, Uuid] {
+                let _ = parse_value("V", &decl(ty), Some(&input));
+            }
+        }
     }
 }

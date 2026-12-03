@@ -49,7 +49,9 @@ pub enum VariableType {
 }
 
 /// How a script declares one variable.
-#[derive(Clone, PartialEq, Eq, Debug)]
+///
+/// `Debug` prints `default` as `<redacted>` when `secret` is set.
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -59,16 +61,54 @@ pub struct VarDecl {
     /// The variable's type.
     #[cfg_attr(feature = "serde", serde(rename = "type"))]
     pub ty: VariableType,
-    /// Whether the variable may be left empty, which binds SQL `NULL`.
+    /// Whether the variable may be left without a value, which binds SQL
+    /// `NULL`. For every type except `text`, an empty input counts as no
+    /// value; an empty `text` input is the empty string.
     #[cfg_attr(feature = "serde", serde(default))]
     pub nullable: bool,
-    /// Whether the value is sensitive. A secret `text` value is kept in a
-    /// [`SecretString`] and never printed.
+    /// Whether the value is sensitive. Only valid with `text` (see
+    /// [`VarDecl::validate`]); the value is kept in a [`SecretString`] and
+    /// never printed.
     #[cfg_attr(feature = "serde", serde(default))]
     pub secret: bool,
     /// The text used when no input is given.
     #[cfg_attr(feature = "serde", serde(default))]
     pub default: Option<String>,
+}
+
+impl VarDecl {
+    /// Checks the declaration itself, independent of any input.
+    ///
+    /// # Errors
+    ///
+    /// [`ValueError::SecretRequiresText`] if `secret` is set on a type other
+    /// than `text`.
+    pub fn validate(&self, name: &str) -> Result<(), ValueError> {
+        if self.secret && self.ty != VariableType::Text {
+            return Err(ValueError::SecretRequiresText {
+                name: name.to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for VarDecl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let default = self.default.as_ref().map(|d| {
+            if self.secret {
+                "<redacted>"
+            } else {
+                d.as_str()
+            }
+        });
+        f.debug_struct("VarDecl")
+            .field("ty", &self.ty)
+            .field("nullable", &self.nullable)
+            .field("secret", &self.secret)
+            .field("default", &default)
+            .finish()
+    }
 }
 
 /// A checked value ready to be bound as a driver parameter.
@@ -131,9 +171,16 @@ pub enum ValueError {
         /// The declared type.
         expected: VariableType,
     },
-    /// An empty value was given for a variable that is not nullable.
+    /// An empty input was given for a non-`text` variable that is not
+    /// nullable. (Empty means no value; an empty `text` is a valid string.)
     #[error("variable {name} cannot be null")]
     NullNotAllowed {
+        /// The variable's name.
+        name: String,
+    },
+    /// `secret` was set on a variable whose type is not `text`.
+    #[error("variable {name} is secret, which is only allowed for text")]
+    SecretRequiresText {
         /// The variable's name.
         name: String,
     },
@@ -142,10 +189,17 @@ pub enum ValueError {
 /// Turns one input into a [`ParamValue`] according to `decl`.
 ///
 /// With `input` of `None` the declared default is used; failing that, a
-/// nullable variable becomes [`ParamValue::Null`].
+/// nullable variable becomes [`ParamValue::Null`]. Defaults apply only to
+/// `None`, not to `Some("")`. For every type except `text`, `Some("")` means
+/// no value: [`ParamValue::Null`] if nullable, else an error. An empty `text`
+/// is the empty string. Integers use `str::parse`, so forms such as `+5` are
+/// accepted.
 ///
 /// # Errors
 ///
+/// - [`ValueError::SecretRequiresText`] if the declaration is invalid.
+/// - [`ValueError::NullNotAllowed`] for an empty non-`text` input when not
+///   nullable.
 /// - [`ValueError::Missing`] with no input, no default and not nullable.
 /// - [`ValueError::Invalid`] if the text does not match the type.
 pub fn parse_value(
@@ -153,6 +207,7 @@ pub fn parse_value(
     decl: &VarDecl,
     input: Option<&str>,
 ) -> Result<ParamValue, ValueError> {
+    decl.validate(name)?;
     let Some(text) = input.or(decl.default.as_deref()) else {
         return if decl.nullable {
             Ok(ParamValue::Null)
@@ -162,6 +217,15 @@ pub fn parse_value(
             })
         };
     };
+    if text.is_empty() && decl.ty != VariableType::Text {
+        return if decl.nullable {
+            Ok(ParamValue::Null)
+        } else {
+            Err(ValueError::NullNotAllowed {
+                name: name.to_owned(),
+            })
+        };
+    }
     let bad = || ValueError::Invalid {
         name: name.to_owned(),
         expected: decl.ty,
