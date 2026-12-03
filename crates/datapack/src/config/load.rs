@@ -125,13 +125,20 @@ fn check_key(key: &str, connection: &str) -> Result<(), ConfigError> {
 /// Builds a message from the error's location only. Serde and toml error text
 /// quotes offending values, so it is never forwarded.
 fn describe_error(src: &str, err: &toml::de::Error) -> String {
+    let (line, what) = locate_error(src, err);
+    format!("{what} (line {line})")
+}
+
+/// The one-based line of `err` in `src` and a value-free description of it
+/// (a field or key name at most). Shared with the script header parser.
+pub(crate) fn locate_error(src: &str, err: &toml::de::Error) -> (usize, String) {
     let line = line_of(src, err.span());
     if let Some(field) = unknown_field(err.message()) {
-        return format!("unknown field `{field}` (line {line})");
+        return (line, format!("unknown field `{field}`"));
     }
     match err.span().and_then(|s| key_before(src, s.start)) {
-        Some(key) => format!("invalid value for `{key}` (line {line})"),
-        None => format!("invalid value (line {line})"),
+        Some(key) => (line, format!("invalid value for `{key}`")),
+        None => (line, "invalid value".to_owned()),
     }
 }
 
