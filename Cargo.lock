@@ -667,21 +667,21 @@ dependencies = [
 
 [[package]]
 name = "dbc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-tui",
 ]
 
 [[package]]
 name = "dbc-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-pack",
 ]
 
 [[package]]
 name = "dbc-gear"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "serde",
@@ -691,49 +691,49 @@ dependencies = [
 
 [[package]]
 name = "dbc-gear-bigquery"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-gear",
 ]
 
 [[package]]
 name = "dbc-gear-gcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-gear",
 ]
 
 [[package]]
 name = "dbc-gear-mongodb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-gear",
 ]
 
 [[package]]
 name = "dbc-gear-mysql"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-gear",
 ]
 
 [[package]]
 name = "dbc-gear-postgres"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-gear",
 ]
 
 [[package]]
 name = "dbc-gui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-app",
 ]
 
 [[package]]
 name = "dbc-pack"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "age",
  "dbc-gear",
@@ -749,14 +749,14 @@ dependencies = [
 
 [[package]]
 name = "dbc-scout"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-tui",
 ]
 
 [[package]]
 name = "dbc-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbc-app",
 ]
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "zbus"
