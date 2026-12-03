@@ -45,6 +45,7 @@ fn has_content(script: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use datagear::{Parameterized, TemplateError};
 
     struct Silent;
 
@@ -54,6 +55,12 @@ mod tests {
         }
         fn classify(&self, _script: &str) -> Vec<Classified> {
             Vec::new()
+        }
+        fn parameterize(&self, script: &str) -> Result<Parameterized, TemplateError> {
+            Ok(Parameterized {
+                sql: script.to_owned(),
+                params: Vec::new(),
+            })
         }
     }
 

@@ -5,7 +5,10 @@
 
 pub use sqlparser;
 
+mod dialects;
 mod effects;
+
+pub use dialects::SqlDialect;
 
 use sqlparser::ast::{
     CopyTarget, CreateFunction, CreateFunctionBody, CreateProcedureBody, Expr, Ident, Statement,
