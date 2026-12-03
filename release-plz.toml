@@ -1,0 +1,14 @@
+[workspace]
+changelog_update = true
+git_release_enable = true
+semver_check = true
+pr_labels = ["release"]
+publish_timeout = "10m"
+
+[[package]]
+name = "xtask"
+release = false
+
+[[package]]
+name = "dbc-gui"
+release = false
