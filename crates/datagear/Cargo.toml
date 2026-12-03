@@ -15,7 +15,12 @@ keywords = ["database", "plugin", "driver", "sql"]
 [lib]
 name = "datagear"
 
+[features]
+serde = ["dep:serde"]
+
 [dependencies]
+thiserror.workspace = true
+serde = { workspace = true, optional = true }
 
 [lints]
 workspace = true
