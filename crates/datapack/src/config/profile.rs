@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use datagear::AccessMode;
 use serde::{Deserialize, Serialize};
 
+use crate::credential::CredentialKey;
+
 fn view() -> AccessMode {
     AccessMode::View
 }
@@ -111,6 +113,16 @@ pub enum CredentialRef {
     },
 }
 
+impl CredentialRef {
+    /// The secret-store key for keyring and Vault references.
+    fn store_key(&self) -> Option<&str> {
+        match self {
+            Self::Keyring { key } | Self::Vault { key } => Some(key),
+            _ => None,
+        }
+    }
+}
+
 /// Errors from loading or validating connection profiles.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -145,7 +157,9 @@ impl ProfilesFile {
     ///
     /// # Errors
     /// [`ConfigError::Duplicate`] for repeated names, [`ConfigError::Invalid`]
-    /// when a default mode or per-mode credential exceeds `max_mode`.
+    /// when a default mode or per-mode credential exceeds `max_mode`, or a
+    /// keyring or Vault key is not a valid
+    /// [`CredentialKey`](crate::credential::CredentialKey).
     pub(super) fn validate(&self) -> Result<(), ConfigError> {
         let mut seen = HashSet::new();
         for p in &self.connections {
@@ -167,6 +181,17 @@ impl ProfilesFile {
                 return Err(ConfigError::Invalid {
                     profile: p.name.clone(),
                     reason: format!("mode_credentials entry `{mode:?}` exceeds max_mode"),
+                });
+            }
+            let bad_key = std::iter::once(&p.credential)
+                .chain(p.mode_credentials.values())
+                .filter_map(CredentialRef::store_key)
+                .any(|k| CredentialKey::new(k).is_err());
+            if bad_key {
+                // The key may hold control characters, so it is not echoed.
+                return Err(ConfigError::Invalid {
+                    profile: p.name.clone(),
+                    reason: "credential key is empty or contains control characters".to_owned(),
                 });
             }
         }
