@@ -4,6 +4,7 @@
 //!
 //! - [`config`]: connection profiles loaded from TOML; secrets are never stored in them.
 //! - [`credential`]: secret stores (OS keychain, encrypted vault file, in-memory).
+//! - [`script`]: saved script files with `{{name}}` variable declarations.
 //! - [`guard`]: statement authorization against the current access mode, and the
 //!   mode state machine (ceiling, escalation, idle revert).
 //!
@@ -14,3 +15,4 @@
 pub mod config;
 pub mod credential;
 pub mod guard;
+pub mod script;
