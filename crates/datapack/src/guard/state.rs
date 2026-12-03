@@ -113,10 +113,15 @@ impl ModeState {
     }
 
     /// Records activity at `now`, postponing any idle revert.
+    ///
+    /// If `idle` has already passed since the last activity, the session
+    /// first reverts to its default mode (as [`revert_if_idle`](Self::revert_if_idle)
+    /// does), so activity after expiry cannot keep a raised mode alive.
     #[must_use]
-    pub fn touch(mut self, now: Instant) -> Self {
-        self.last_activity = Some(now);
-        self
+    pub fn touch(self, now: Instant, idle: Duration) -> Self {
+        let mut s = self.revert_if_idle(now, idle);
+        s.last_activity = Some(now);
+        s
     }
 
     /// Returns to the default mode once `idle` has passed since the last
@@ -206,7 +211,7 @@ mod tests {
             Edit
         );
         assert_eq!(s.clone().revert_if_idle(t0 + 15 * m, idle).current(), View);
-        let touched = s.touch(t0 + 10 * m);
+        let touched = s.touch(t0 + 10 * m, idle);
         assert_eq!(
             touched
                 .clone()
@@ -215,5 +220,57 @@ mod tests {
             Edit
         );
         assert_eq!(touched.revert_if_idle(t0 + 25 * m, idle).current(), View);
+    }
+
+    #[test]
+    fn touch_after_expiry_reverts_to_default() {
+        let t0 = Instant::now();
+        let idle = DEFAULT_IDLE_REVERT;
+        let s = ModeState::new(View, Admin)
+            .unwrap()
+            .switch(Edit, t0)
+            .unwrap()
+            .touch(t0 + idle, idle);
+        assert_eq!(s.current(), View);
+        // Later activity does not bring the elevated mode back.
+        assert_eq!(s.touch(t0 + idle + idle, idle).current(), View);
+    }
+
+    #[test]
+    fn new_starts_in_default() {
+        let s = ModeState::new(View, Admin).unwrap();
+        assert_eq!(s.current(), View);
+        assert_eq!(ModeState::new(Edit, Edit).unwrap().current(), Edit);
+    }
+
+    #[test]
+    fn switch_within_ceiling_succeeds() {
+        let now = Instant::now();
+        let s = ModeState::new(View, Edit).unwrap();
+        assert_eq!(s.switch(Edit, now).unwrap().current(), Edit);
+        let s = ModeState::new(View, Admin).unwrap();
+        assert_eq!(s.clone().switch(Manage, now).unwrap().current(), Manage);
+        assert_eq!(s.switch(Admin, now).unwrap().current(), Admin);
+    }
+
+    #[test]
+    fn locked_same_mode_switch_is_a_no_op() {
+        let now = Instant::now();
+        let s = ModeState::locked(Edit).switch(Edit, now).unwrap();
+        assert_eq!(s.current(), Edit);
+        assert_eq!(s.switch(View, now).unwrap_err(), ModeError::Locked(Edit));
+    }
+
+    #[test]
+    fn revert_if_idle_at_default_is_a_no_op() {
+        let t0 = Instant::now();
+        let idle = DEFAULT_IDLE_REVERT;
+        let s = ModeState::new(Edit, Admin).unwrap();
+        assert_eq!(
+            s.clone().revert_if_idle(t0 + 2 * idle, idle).current(),
+            Edit
+        );
+        let back = s.switch(Edit, t0).unwrap();
+        assert_eq!(back.revert_if_idle(t0 + 2 * idle, idle).current(), Edit);
     }
 }
