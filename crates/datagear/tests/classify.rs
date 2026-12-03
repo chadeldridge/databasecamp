@@ -199,6 +199,11 @@ fn unknown_and_empty() {
         (PG, "VACUUM t", &[Unknown]),
         (PG, "COPY t TO PROGRAM 'rm -rf /'", &[Unknown]),
         (PG, "COPY t FROM PROGRAM 'curl x'", &[Unknown]),
+        (
+            PG,
+            "CREATE TABLE t (id int DEFAULT nextval('s'))",
+            &[Unknown],
+        ),
         (PG, "-- just a comment", &[]),
         (PG, "", &[]),
     ]);

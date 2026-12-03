@@ -109,6 +109,14 @@ pub enum ScriptError {
         /// The dialect the header names.
         found: String,
     },
+    /// The script has variables and more than one statement. A bound call
+    /// carries a single statement on PostgreSQL and MySQL, so such a script
+    /// cannot run as one. Phase 2 may relax this for BigQuery.
+    #[error("scripts with variables must contain a single statement (found {statements})")]
+    MultiStatementVariables {
+        /// How many statements the script has.
+        statements: usize,
+    },
     /// The file could not be read.
     #[error(transparent)]
     Io(#[from] std::io::Error),

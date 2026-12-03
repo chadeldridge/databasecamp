@@ -455,3 +455,67 @@ mod trust {
         assert!(matches!(err, ScriptError::Trust { .. }));
     }
 }
+
+mod prepared {
+    use datagear::StatementKind::{DataWrite, Read, Unknown};
+    use datapack::guard::classify_checked;
+    use datapack::script::{ScriptError, fingerprint, load_script, prepare};
+
+    use super::SqlDialect;
+
+    const DELETE: &str = "-- dbc:script\n-- name = \"x\"\n-- [vars.ID]\n-- type = \"integer\"\nDELETE FROM t WHERE id = {{ID}}\n";
+
+    fn kinds(stmts: &[datagear::Classified]) -> Vec<datagear::StatementKind> {
+        stmts.iter().map(|s| s.kind).collect()
+    }
+
+    #[test]
+    fn prepare_classifies_parameterised_sql() {
+        for d in [
+            SqlDialect::postgres(),
+            SqlDialect::mysql(),
+            SqlDialect::bigquery(),
+        ] {
+            let script = load_script(DELETE, &d).unwrap();
+            let want_fp = fingerprint(&script, datagear::Dialect::id(&d));
+            let p = prepare(script.clone(), &d).unwrap();
+            assert_eq!(kinds(p.statements()), [DataWrite], "{d:?}");
+            assert_eq!(p.sql(), script.parameterized.sql);
+            assert_eq!(p.params(), ["ID"]);
+            assert_eq!(p.fingerprint(), &want_fp);
+            assert_eq!(p.dialect_id(), datagear::Dialect::id(&d));
+            assert_eq!(p.script(), &script);
+        }
+    }
+
+    #[test]
+    fn raw_template_body_classifies_as_unknown() {
+        // Pins the hazard `prepare` avoids: the raw `{{ID}}` template does not
+        // parse, so it hides the write behind a single Unknown statement.
+        let d = SqlDialect::postgres();
+        let script = load_script(DELETE, &d).unwrap();
+        assert_eq!(kinds(&classify_checked(&d, &script.file.body)), [Unknown]);
+    }
+
+    #[test]
+    fn variables_need_a_single_statement() {
+        let src = "-- dbc:script\n-- name = \"x\"\n-- [vars.A]\n-- type = \"text\"\nSELECT {{A}}; SELECT 1\n";
+        let d = SqlDialect::postgres();
+        let err = prepare(load_script(src, &d).unwrap(), &d).unwrap_err();
+        assert!(
+            matches!(err, ScriptError::MultiStatementVariables { statements: 2 }),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "scripts with variables must contain a single statement (found 2)"
+        );
+    }
+
+    #[test]
+    fn multi_statement_without_variables_is_fine() {
+        let d = SqlDialect::postgres();
+        let p = prepare(load_script("SELECT 1; SELECT 2\n", &d).unwrap(), &d).unwrap();
+        assert_eq!(kinds(p.statements()), [Read, Read]);
+    }
+}
