@@ -25,6 +25,13 @@ secrecy.workspace = true
 zeroize.workspace = true
 age.workspace = true
 tempfile.workspace = true
+# `v1` selects the platform store (Keychain on macOS, Secret Service over zbus
+# on Linux); keyring 4 does not compile without `v1` or `cli`.
+keyring = { version = "4.2", default-features = false, features = ["v1"] }
+
+[features]
+# Runs tests that touch the real OS keychain (`cargo test -- --ignored`).
+keychain-tests = []
 
 [lints]
 workspace = true
