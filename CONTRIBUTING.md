@@ -65,4 +65,6 @@ Release flow:
 2. A maintainer reviews and squash-merges the release PR.
 3. On that merge release-plz tags the changed crates as `<package>-v<version>` and creates GitHub releases. Nothing is published to crates.io.
 
+Release PR token: PRs opened with the default `GITHUB_TOKEN` do not trigger CI, so the required checks never run on the release PR. To fix this, create a fine-grained personal access token scoped to this repository only, with **Contents: Read and write** and **Pull requests: Read and write**, and add it as the repository secret `RELEASE_PLZ_TOKEN`. Both release-plz jobs use it when present. Without it the workflow falls back to `GITHUB_TOKEN`, release PRs do not run CI, and opening PRs requires "Allow GitHub Actions to create and approve pull requests" to be enabled in the repository settings.
+
 `xtask` and `dbc-gui` are never released. The studio package is named `databasecamp` and installs the `dbc` binary. Pushes to `main` that are not a merged release PR never publish. The `release-check` gate runs `cargo publish --dry-run` in CI to catch packaging problems before a release, even though nothing is published.
