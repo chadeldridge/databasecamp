@@ -104,12 +104,17 @@ pub fn fingerprint(script: &Script, dialect_id: &str) -> Fingerprint {
     let _ = writeln!(text, "params={}", script.parameterized.params.join(","));
     text.push_str("---\n");
     text.push_str(&normalise(&script.parameterized.sql));
-    let digest = Sha256::digest(text.as_bytes());
+    Fingerprint(sha256_text(text.as_bytes()))
+}
+
+/// `sha256:` followed by the lowercase hex SHA-256 of `bytes`.
+pub(super) fn sha256_text(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
     let mut out = String::from(PREFIX);
     for b in digest.as_slice() {
         let _ = write!(out, "{b:02x}");
     }
-    Fingerprint(out)
+    out
 }
 
 fn normalise(sql: &str) -> String {
