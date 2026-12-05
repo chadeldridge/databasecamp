@@ -66,7 +66,7 @@ mod tests {
                 }],
             }
         );
-        assert_eq!(err.to_string(), "View mode does not permit 1 statement(s)");
+        assert_eq!(err.to_string(), "VIEW mode does not permit 1 statement(s)");
     }
 
     #[test]

@@ -61,10 +61,10 @@ impl AccessMode {
 impl fmt::Display for AccessMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::View => "View",
-            Self::Edit => "Edit",
-            Self::Manage => "Manage",
-            Self::Admin => "Admin",
+            Self::View => "VIEW",
+            Self::Edit => "EDIT",
+            Self::Manage => "MANAGE",
+            Self::Admin => "ADMIN",
         })
     }
 }
@@ -134,7 +134,7 @@ mod tests {
         for m in AccessMode::ALL {
             assert_eq!(m.to_string().parse::<AccessMode>().unwrap(), m);
         }
-        assert_eq!("ADMIN".parse::<AccessMode>().unwrap(), AccessMode::Admin);
+        assert_eq!("Admin".parse::<AccessMode>().unwrap(), AccessMode::Admin);
         let err = "root".parse::<AccessMode>().unwrap_err().to_string();
         assert!(err.contains("root") && err.contains("view"));
     }
