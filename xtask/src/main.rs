@@ -4,6 +4,7 @@ mod conventional;
 mod gate;
 mod hooks;
 mod run;
+mod semver;
 mod tools;
 mod trunk;
 

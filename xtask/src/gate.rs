@@ -201,14 +201,11 @@ pub static GATES: &[Gate] = &[
     },
     Gate {
         name: "semver",
-        description: "semver compatibility (advisory until first publish)",
+        description: "semver compatibility against each crate's latest release tag (advisory)",
         stages: &[Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: true,
-        run: |_| {
-            crate::run::require("cargo-semver-checks")?;
-            crate::run::cargo(&["semver-checks", "--workspace"])
-        },
+        run: crate::semver::run,
     },
     Gate {
         name: "secrets",
