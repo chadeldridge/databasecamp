@@ -34,7 +34,7 @@ toml = "1.2"
 directories = "6.0"
 secrecy = "0.10"
 zeroize = "1.9"
-age = "0.12"
+age = "0.13"
 tempfile = "3.27"
 sha2 = "0.11"
 
