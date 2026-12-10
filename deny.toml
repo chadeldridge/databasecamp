@@ -8,13 +8,6 @@ feature-depth = 1
 
 [advisories]
 yanked = "deny"
-# Both come from `age` 0.12, whose version requirements prevent upgrading the affected crates.
-# The vault only uses age's scrypt passphrase recipient, so neither code path is reached.
-# Remove these entries once `age` moves to fixed versions.
-ignore = [
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via age -> p256; vault never uses P-256" },
-    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4 via age -> x25519-dalek; x-only mult unaffected" },
-]
 
 [licenses]
 allow = [
