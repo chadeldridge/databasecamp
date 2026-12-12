@@ -11,6 +11,8 @@
 //! - [`guard`]: statement authorization against the current access mode, the
 //!   mode state machine (ceiling, escalation, idle revert), and planning of
 //!   approved runs.
+//! - [`tunnel`]: SSH tunnels with `known_hosts` verification and local
+//!   Unix-socket port forwarding.
 //!
 //! Access modes are a best-effort application safeguard, not a database
 //! permission. A statement the classifier cannot see through, such as a
@@ -33,3 +35,4 @@ pub mod credential;
 pub mod guard;
 pub mod registry;
 pub mod script;
+pub mod tunnel;

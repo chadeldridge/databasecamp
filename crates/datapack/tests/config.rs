@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use datagear::AccessMode;
-use datapack::config::{ConfigError, CredentialRef, TlsMode, load_profiles, parse_profiles};
+use datapack::config::{
+    ConfigError, CredentialRef, SshAuth, SshConfig, TlsMode, load_profiles, parse_profiles,
+};
 
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/connections.toml")
@@ -198,4 +200,155 @@ fn insecure_tls_must_be_explicit() {
 fn missing_file_is_io_error() {
     let err = load_profiles(&fixture().with_file_name("nope.toml")).unwrap_err();
     assert!(matches!(err, ConfigError::Io(_)), "{err:?}");
+}
+
+#[test]
+fn ssh_section_parses() {
+    let toml = r#"
+[[connection]]
+name = "agent-conn"
+driver = "postgres"
+host = "db.internal"
+credential = { kind = "none" }
+[connection.ssh]
+host = "bastion.example.com"
+user = "alice"
+auth = { kind = "agent" }
+
+[[connection]]
+name = "key-conn"
+driver = "postgres"
+host = "10.0.0.5"
+credential = { kind = "none" }
+[connection.ssh]
+host = "bastion.example.com"
+port = 2222
+user = "bob"
+known_hosts = "/tmp/custom_known_hosts"
+[connection.ssh.auth]
+kind = "key-file"
+path = "/home/bob/.ssh/id_ed25519"
+passphrase = { kind = "keyring", key = "ssh/bob" }
+"#;
+    let file = parse_profiles(toml).unwrap();
+    assert_eq!(file.connections.len(), 2);
+
+    assert_eq!(
+        file.connections[0].ssh,
+        Some(SshConfig {
+            host: "bastion.example.com".to_owned(),
+            port: 22,
+            user: "alice".to_owned(),
+            auth: SshAuth::Agent,
+            known_hosts: None,
+        })
+    );
+
+    assert_eq!(
+        file.connections[1].ssh,
+        Some(SshConfig {
+            host: "bastion.example.com".to_owned(),
+            port: 2222,
+            user: "bob".to_owned(),
+            auth: SshAuth::KeyFile {
+                path: PathBuf::from("/home/bob/.ssh/id_ed25519"),
+                passphrase: Some(CredentialRef::Keyring {
+                    key: "ssh/bob".to_owned(),
+                }),
+            },
+            known_hosts: Some(PathBuf::from("/tmp/custom_known_hosts")),
+        })
+    );
+}
+
+#[test]
+fn ssh_requires_tcp_target() {
+    let missing_host = format!(
+        "[[connection]]\n{BASE}[connection.ssh]\nhost = \"bastion\"\nuser = \"alice\"\nauth = {{ kind = \"agent\" }}\n"
+    );
+    let empty_host = format!(
+        "[[connection]]\n{BASE}host = \"\"\n[connection.ssh]\nhost = \"bastion\"\nuser = \"alice\"\nauth = {{ kind = \"agent\" }}\n"
+    );
+    let unix_socket = format!(
+        "[[connection]]\n{BASE}host = \"/var/run/postgresql\"\n[connection.ssh]\nhost = \"bastion\"\nuser = \"alice\"\nauth = {{ kind = \"agent\" }}\n"
+    );
+    let empty_ssh_host = format!(
+        "[[connection]]\n{BASE}host = \"db.internal\"\n[connection.ssh]\nhost = \"\"\nuser = \"alice\"\nauth = {{ kind = \"agent\" }}\n"
+    );
+    let empty_ssh_user = format!(
+        "[[connection]]\n{BASE}host = \"db.internal\"\n[connection.ssh]\nhost = \"bastion\"\nuser = \"\"\nauth = {{ kind = \"agent\" }}\n"
+    );
+
+    for toml in [
+        missing_host,
+        empty_host,
+        unix_socket,
+        empty_ssh_host,
+        empty_ssh_user,
+    ] {
+        let err = parse_profiles(&toml).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::Invalid { .. }),
+            "{toml}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn ssh_unknown_field_rejected() {
+    let bad_ssh = one(
+        "host = \"db.internal\"\n[connection.ssh]\nhots = \"bastion\"\nuser = \"alice\"\nauth = { kind = \"agent\" }",
+    );
+    let msg = parse_message(&bad_ssh);
+    assert!(msg.contains("hots"), "{msg}");
+
+    let bad_auth = one(
+        "host = \"db.internal\"\n[connection.ssh]\nhost = \"bastion\"\nuser = \"alice\"\n[connection.ssh.auth]\nkind = \"key-file\"\npath = \"/tmp/k\"\nextra = \"nope\"",
+    );
+    let msg = parse_message(&bad_auth);
+    assert!(msg.contains("line"), "{msg}");
+    assert!(!msg.contains("nope"), "{msg}");
+}
+
+#[test]
+fn ssh_passphrase_is_a_reference() {
+    for secret in ["x", "hunter2"] {
+        let toml = one(&format!(
+            "host = \"db.internal\"\n[connection.ssh]\nhost = \"bastion\"\nuser = \"alice\"\n\
+             [connection.ssh.auth]\nkind = \"key-file\"\npath = \"/tmp/id_ed25519\"\npassphrase = \"{secret}\""
+        ));
+        let msg = parse_message(&toml);
+        assert!(msg.contains("line"), "{msg}");
+        assert!(!msg.contains(secret), "{msg}");
+    }
+}
+
+#[test]
+fn ssh_invalid_passphrase_key_rejected() {
+    let cases = [
+        one(
+            "host = \"db.internal\"\n[connection.ssh]\nhost = \"bastion\"\nuser = \"alice\"\n\
+             [connection.ssh.auth]\nkind = \"key-file\"\npath = \"/tmp/id_ed25519\"\n\
+             passphrase = { kind = \"keyring\", key = \"\" }",
+        ),
+        one(
+            "host = \"db.internal\"\n[connection.ssh]\nhost = \"bastion\"\nuser = \"alice\"\n\
+             [connection.ssh.auth]\nkind = \"key-file\"\npath = \"/tmp/id_ed25519\"\n\
+             passphrase = { kind = \"vault\", key = \"ssh\\nbell\" }",
+        ),
+    ];
+    for toml in cases {
+        let err = parse_profiles(&toml).unwrap_err();
+        match &err {
+            ConfigError::Invalid { profile, reason } => {
+                assert_eq!(profile, "a");
+                assert_eq!(
+                    reason,
+                    "credential key is empty or contains control characters"
+                );
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+        assert!(!err.to_string().contains("bell"), "{err}");
+    }
 }

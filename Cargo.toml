@@ -44,6 +44,7 @@ sha2 = "0.11"
 futures-util = { version = "0.3", default-features = false }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.14"
+russh = "0.65"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

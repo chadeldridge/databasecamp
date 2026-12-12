@@ -1,6 +1,7 @@
 //! Profile data types and validation.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
 use datagear::{AccessMode, TlsMode};
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,10 @@ fn view() -> AccessMode {
 
 fn yes() -> bool {
     true
+}
+
+fn ssh_port() -> u16 {
+    22
 }
 
 /// The contents of a `connections.toml` file.
@@ -60,6 +65,43 @@ pub struct ConnectionProfile {
     /// Optional per-mode credential overrides (separate logins per mode).
     #[serde(default)]
     pub mode_credentials: BTreeMap<AccessMode, CredentialRef>,
+    /// Optional SSH tunnel configuration.
+    #[serde(default)]
+    pub ssh: Option<SshConfig>,
+}
+
+/// SSH bastion tunnel configuration for reaching the database host.
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct SshConfig {
+    /// SSH bastion host name or IP address.
+    pub host: String,
+    /// SSH port (defaults to 22).
+    #[serde(default = "ssh_port")]
+    pub port: u16,
+    /// SSH login user name.
+    pub user: String,
+    /// Authentication method for the SSH connection.
+    pub auth: SshAuth,
+    /// Optional path to a `known_hosts` file (defaults to `~/.ssh/known_hosts`).
+    #[serde(default)]
+    pub known_hosts: Option<PathBuf>,
+}
+
+/// Authentication method for an SSH tunnel.
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Debug)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SshAuth {
+    /// Authenticate via the running SSH agent (`SSH_AUTH_SOCK`).
+    Agent,
+    /// Authenticate with a private key file on disk.
+    KeyFile {
+        /// Path to the private key file.
+        path: PathBuf,
+        /// Optional reference to the key passphrase (never an inline secret).
+        #[serde(default)]
+        passphrase: Option<CredentialRef>,
+    },
 }
 
 impl ConnectionProfile {
@@ -168,8 +210,40 @@ impl ProfilesFile {
                     reason: format!("mode_credentials entry `{mode:?}` exceeds max_mode"),
                 });
             }
+            if let Some(ssh) = &p.ssh {
+                if ssh.host.trim().is_empty() {
+                    return Err(ConfigError::Invalid {
+                        profile: p.name.clone(),
+                        reason: "ssh.host must not be empty".to_owned(),
+                    });
+                }
+                if ssh.user.trim().is_empty() {
+                    return Err(ConfigError::Invalid {
+                        profile: p.name.clone(),
+                        reason: "ssh.user must not be empty".to_owned(),
+                    });
+                }
+                match p.host.as_deref() {
+                    Some(h) if !h.trim().is_empty() && !h.starts_with('/') => {}
+                    _ => {
+                        return Err(ConfigError::Invalid {
+                            profile: p.name.clone(),
+                            reason: "ssh requires a non-empty TCP `host` (not a Unix socket path)"
+                                .to_owned(),
+                        });
+                    }
+                }
+            }
+            let ssh_passphrase = p.ssh.as_ref().and_then(|s| match &s.auth {
+                SshAuth::KeyFile {
+                    passphrase: Some(r),
+                    ..
+                } => Some(r),
+                _ => None,
+            });
             let bad_key = std::iter::once(&p.credential)
                 .chain(p.mode_credentials.values())
+                .chain(ssh_passphrase)
                 .filter_map(CredentialRef::store_key)
                 .any(|k| CredentialKey::new(k).is_err());
             if bad_key {
