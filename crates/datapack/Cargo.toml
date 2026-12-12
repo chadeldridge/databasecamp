@@ -39,5 +39,11 @@ keychain-tests = []
 # Runs integration tests requiring Docker/external services.
 integration = []
 
+[dev-dependencies]
+datagear.workspace = true
+gear-postgres.workspace = true
+testcontainers.workspace = true
+testcontainers-modules = { workspace = true, features = ["postgres"] }
+
 [lints]
 workspace = true

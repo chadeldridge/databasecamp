@@ -47,6 +47,8 @@ tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.14"
 russh = "0.65"
 bytes = "1"
+testcontainers = { version = "0.27", default-features = false, features = ["aws-lc-rs"] }
+testcontainers-modules = { version = "0.15", default-features = false, features = ["aws-lc-rs"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

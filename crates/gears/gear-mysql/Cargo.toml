@@ -22,5 +22,12 @@ async-trait.workspace = true
 mysql_async.workspace = true
 secrecy.workspace = true
 
+[features]
+integration = []
+
+[dev-dependencies]
+testcontainers.workspace = true
+testcontainers-modules = { workspace = true, features = ["mysql"] }
+
 [lints]
 workspace = true
