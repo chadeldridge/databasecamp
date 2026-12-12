@@ -1,7 +1,10 @@
 //! DataGear PostgreSQL support for DataBaseCamp.
 
 mod connect;
+mod decode;
 mod error;
+mod extended;
+mod introspect;
 mod simple;
 
 use std::sync::Arc;

@@ -14,7 +14,7 @@ use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
 use tokio_postgres::{CancelToken, Client, NoTls};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use crate::{error, simple};
+use crate::{error, extended, introspect, simple};
 
 /// Live PostgreSQL session backed by `tokio-postgres`.
 pub(crate) struct PgConnection {
@@ -180,10 +180,11 @@ where
 #[async_trait::async_trait]
 impl Connection for PgConnection {
     async fn execute(&mut self, req: ExecRequest<'_>) -> Result<Vec<StatementResult>, DriverError> {
-        if !req.params.is_empty() {
-            return Err(DriverError::Unsupported("parameters".to_owned()));
+        if req.params.is_empty() {
+            simple::run(&self.client, req.sql, req.opts.max_rows).await
+        } else {
+            extended::run(&self.client, req.sql, req.params, req.opts.max_rows).await
         }
-        simple::run(&self.client, req.sql, req.opts.max_rows).await
     }
 
     fn canceller(&self) -> Arc<dyn Canceller> {
@@ -201,7 +202,7 @@ impl Connection for PgConnection {
     }
 
     async fn introspect(&mut self) -> Result<SchemaTree, DriverError> {
-        Err(DriverError::Unsupported("introspect".to_owned()))
+        introspect::run(&self.client).await
     }
 
     async fn close(self: Box<Self>) -> Result<(), DriverError> {

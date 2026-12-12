@@ -826,6 +826,7 @@ name = "dbc-gear-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "dbc-gear",
  "futures-util",
  "rustls",

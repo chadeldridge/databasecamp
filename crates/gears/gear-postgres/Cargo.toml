@@ -24,6 +24,7 @@ tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true
 rustls.workspace = true
 secrecy.workspace = true
+bytes.workspace = true
 
 [lints]
 workspace = true
