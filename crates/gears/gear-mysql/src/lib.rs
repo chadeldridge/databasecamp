@@ -14,6 +14,8 @@
 
 mod connect;
 mod error;
+mod introspect;
+mod params;
 mod results;
 
 use std::fmt;
@@ -61,10 +63,11 @@ struct MySqlConnection {
 #[async_trait::async_trait]
 impl Connection for MySqlConnection {
     async fn execute(&mut self, req: ExecRequest<'_>) -> Result<Vec<StatementResult>, DriverError> {
-        if !req.params.is_empty() {
-            return Err(DriverError::Unsupported("parameters".to_owned()));
+        if req.params.is_empty() {
+            results::run_text(&mut self.conn, req.sql, req.opts.max_rows).await
+        } else {
+            results::run_exec(&mut self.conn, req.sql, req.params, req.opts.max_rows).await
         }
-        results::run_text(&mut self.conn, req.sql, req.opts.max_rows).await
     }
 
     fn canceller(&self) -> Arc<dyn Canceller> {
@@ -85,7 +88,7 @@ impl Connection for MySqlConnection {
     }
 
     async fn introspect(&mut self) -> Result<SchemaTree, DriverError> {
-        Err(DriverError::Unsupported("introspect".to_owned()))
+        introspect::run(&mut self.conn).await
     }
 
     async fn close(self: Box<Self>) -> Result<(), DriverError> {
