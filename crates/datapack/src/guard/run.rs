@@ -1,10 +1,10 @@
 //! Run planning: whether a script may run, and with which login.
 //!
-//! [`plan_run`] layers approvals (§5.4 *Running*) on top of [`authorize`]. A
-//! script the session's mode permits runs normally. Otherwise a matching
-//! approval may allow it, using the login and database-guard setting of the
-//! mode the script needs, capped at the connection's `max_mode`. The plain
-//! guard is unchanged.
+//! [`plan_adhoc`] and [`plan_script`] layer approvals (§5.4 *Running*) on top
+//! of [`authorize`]. A script the session's mode permits runs normally.
+//! Otherwise a matching approval may allow it, using the login and
+//! database-guard setting of the mode the script needs, capped at the
+//! connection's `max_mode`. The plain guard is unchanged.
 
 use datagear::{AccessMode, Classified, StatementKind};
 use thiserror::Error;
@@ -84,11 +84,25 @@ pub enum RunDenied {
     },
 }
 
-/// Decides whether a script may run and with which login.
+/// Plans a run of ad-hoc SQL text.
 ///
-/// This is for ad-hoc text: pass `fp = None`, so approvals never apply. Saved
-/// scripts must go through [`crate::script::prepare`] and [`plan_script`],
-/// which classify and fingerprint the parameterised text that actually runs.
+/// Approvals never apply here: saved scripts must go through
+/// [`crate::script::prepare`] and [`plan_script`], which classify and
+/// fingerprint the parameterised text that actually runs.
+///
+/// # Errors
+///
+/// A [`RunDenied`] describing the first check that failed.
+pub fn plan_adhoc<'a>(
+    app: App,
+    mode: AccessMode,
+    profile: &'a ConnectionProfile,
+    stmts: &[Classified],
+) -> Result<RunPlan<'a>, RunDenied> {
+    plan_run(app, mode, profile, stmts, None, &[])
+}
+
+/// Decides whether a script may run and with which login.
 ///
 /// Checks, in order:
 /// 1. DataScout: any `DataWrite`, `SchemaChange` or `Destructive` statement is
@@ -109,11 +123,7 @@ pub enum RunDenied {
 ///    when any statement is `Unknown`.
 ///
 /// `TransactionControl` is permitted in every mode.
-///
-/// # Errors
-///
-/// A [`RunDenied`] describing the first check that failed.
-pub fn plan_run<'a>(
+fn plan_run<'a>(
     app: App,
     mode: AccessMode,
     profile: &'a ConnectionProfile,
@@ -176,15 +186,33 @@ pub fn plan_run<'a>(
     ))
 }
 
-/// Plans a run of a saved script: [`plan_run`] with the prepared statements
-/// and fingerprint.
+/// Plans a run of a saved script using its prepared statements and fingerprint.
 ///
 /// Phase 2 executes [`PreparedScript::sql`] with [`PreparedScript::params`]
 /// bound, and nothing else, so what runs is what was classified and approved.
 ///
+/// Checks, in order:
+/// 1. DataScout: any `DataWrite`, `SchemaChange` or `Destructive` statement is
+///    refused with [`RunDenied::ScoutWrite`], approval or not. DataScout is
+///    View-locked, so `mode` is treated as View there whatever is passed.
+/// 2. A `mode` above `profile.max_mode` is refused with
+///    [`RunDenied::ModeAboveCeiling`].
+/// 3. If `mode` permits every statement, the run is normal: `mode`'s login,
+///    no approval.
+/// 4. Otherwise the first approval in `approvals` (slice order) that applies
+///    to `prepared`'s fingerprint, `mode` and `profile` is used; with none,
+///    the run is refused with [`RunDenied::NotPermitted`].
+/// 5. Every statement of known kind must be permitted by `profile.max_mode`,
+///    else [`RunDenied::AboveCeiling`]. `Unknown` statements are exempt.
+/// 6. The login is that of [`required_mode`] if within `max_mode`, otherwise
+///    of `max_mode`; always View for DataScout. The approval is unverified
+///    when any statement is `Unknown`.
+///
+/// `TransactionControl` is permitted in every mode.
+///
 /// # Errors
 ///
-/// As for [`plan_run`].
+/// A [`RunDenied`] describing the first check that failed.
 pub fn plan_script<'a>(
     app: App,
     mode: AccessMode,
@@ -231,10 +259,9 @@ pub fn required_mode(stmts: &[Classified]) -> AccessMode {
 mod tests {
     use super::*;
     use crate::config::parse_profiles;
-    use crate::script::parse_approvals;
-    use datagear::sql::{classify_sql, sqlparser::dialect::PostgreSqlDialect};
+    use crate::script::{load_script, parse_approvals, prepare};
+    use datagear::sql::{SqlDialect, classify_sql, sqlparser::dialect::PostgreSqlDialect};
 
-    const FP: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
     const OTHER_FP: &str =
         "sha256:1111111111111111111111111111111111111111111111111111111111111111";
 
@@ -267,20 +294,13 @@ mod tests {
         parse_approvals(&src).unwrap().approvals
     }
 
-    fn fp() -> Fingerprint {
-        Fingerprint::try_from(FP.to_owned()).unwrap()
+    fn prepared(sql: &str) -> PreparedScript {
+        let d = SqlDialect::postgres();
+        prepare(load_script(sql, &d).unwrap(), &d).unwrap()
     }
 
     fn classify(sql: &str) -> Vec<Classified> {
         classify_sql(&PostgreSqlDialect {}, sql)
-    }
-
-    fn unknown() -> Vec<Classified> {
-        vec![Classified {
-            index: 0,
-            kind: StatementKind::Unknown,
-            sql: "???".into(),
-        }]
     }
 
     fn kinds(ks: &[StatementKind]) -> Vec<Classified> {
@@ -297,15 +317,8 @@ mod tests {
     #[test]
     fn permitted_runs_normally() {
         let p = profile("view", "");
-        let plan = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &classify("SELECT 1"),
-            Some(&fp()),
-            &[],
-        )
-        .unwrap();
+        let prep = prepared("SELECT 1");
+        let plan = plan_script(App::Studio, AccessMode::View, &p, &prep, &[]).unwrap();
         assert_eq!(plan.login_mode, AccessMode::View);
         assert!(plan.approval.is_none());
         assert!(plan.db_guard);
@@ -315,15 +328,8 @@ mod tests {
     #[test]
     fn no_approval_denied() {
         let p = profile("admin", "");
-        let err = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &classify("DELETE FROM t"),
-            Some(&fp()),
-            &[],
-        )
-        .unwrap_err();
+        let prep = prepared("DELETE FROM t");
+        let err = plan_script(App::Studio, AccessMode::View, &p, &prep, &[]).unwrap_err();
         let RunDenied::NotPermitted(denied) = err else {
             panic!("expected NotPermitted, got {err:?}");
         };
@@ -335,16 +341,9 @@ mod tests {
     #[test]
     fn non_matching_approval_denied() {
         let p = profile("admin", "");
+        let prep = prepared("DELETE FROM t");
         let a = approvals(OTHER_FP, r#"["view"]"#);
-        let err = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &classify("DELETE FROM t"),
-            Some(&fp()),
-            &a,
-        )
-        .unwrap_err();
+        let err = plan_script(App::Studio, AccessMode::View, &p, &prep, &a).unwrap_err();
         assert!(matches!(err, RunDenied::NotPermitted(_)), "{err:?}");
     }
 
@@ -356,16 +355,9 @@ mod tests {
             kind = "keyring"
             key = "edit-login""#,
         );
-        let a = approvals(FP, r#"["view"]"#);
-        let plan = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &classify("DELETE FROM t"),
-            Some(&fp()),
-            &a,
-        )
-        .unwrap();
+        let prep = prepared("DELETE FROM t");
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let plan = plan_script(App::Studio, AccessMode::View, &p, &prep, &a).unwrap();
         assert_eq!(plan.login_mode, AccessMode::Edit);
         assert_eq!(
             plan.credential,
@@ -382,19 +374,13 @@ mod tests {
     #[test]
     fn first_matching_approval_is_used() {
         let p = profile("admin", "");
+        let prep = prepared("DELETE FROM t");
+        let fp = prep.fingerprint().as_str();
         let mut a = approvals(OTHER_FP, r#"["view"]"#);
-        a.extend(approvals(FP, r#"["edit"]"#));
-        a.extend(approvals(FP, r#"["view"]"#));
-        a.extend(approvals(FP, r#"["view"]"#));
-        let plan = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &classify("DELETE FROM t"),
-            Some(&fp()),
-            &a,
-        )
-        .unwrap();
+        a.extend(approvals(fp, r#"["edit"]"#));
+        a.extend(approvals(fp, r#"["view"]"#));
+        a.extend(approvals(fp, r#"["view"]"#));
+        let plan = plan_script(App::Studio, AccessMode::View, &p, &prep, &a).unwrap();
         assert!(std::ptr::eq(
             plan.approval.unwrap().approval,
             &raw const a[2]
@@ -404,16 +390,9 @@ mod tests {
     #[test]
     fn approval_cannot_exceed_ceiling() {
         let p = profile("view", "");
-        let a = approvals(FP, r#"["view"]"#);
-        let err = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &classify("DELETE FROM t"),
-            Some(&fp()),
-            &a,
-        )
-        .unwrap_err();
+        let prep = prepared("DELETE FROM t");
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let err = plan_script(App::Studio, AccessMode::View, &p, &prep, &a).unwrap_err();
         assert_eq!(
             err,
             RunDenied::AboveCeiling {
@@ -427,16 +406,9 @@ mod tests {
     #[test]
     fn unknown_capped_at_ceiling() {
         let p = profile("view", "");
-        let a = approvals(FP, r#"["view"]"#);
-        let plan = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &unknown(),
-            Some(&fp()),
-            &a,
-        )
-        .unwrap();
+        let prep = prepared("SELECT pg_advisory_lock(1)");
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let plan = plan_script(App::Studio, AccessMode::View, &p, &prep, &a).unwrap();
         assert_eq!(plan.login_mode, AccessMode::View);
         assert!(plan.db_guard);
         assert!(!plan.approval.unwrap().verified);
@@ -445,16 +417,9 @@ mod tests {
     #[test]
     fn unknown_uses_admin_where_allowed() {
         let p = profile("admin", "");
-        let a = approvals(FP, r#"["view"]"#);
-        let plan = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &unknown(),
-            Some(&fp()),
-            &a,
-        )
-        .unwrap();
+        let prep = prepared("SELECT pg_advisory_lock(1)");
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let plan = plan_script(App::Studio, AccessMode::View, &p, &prep, &a).unwrap();
         assert_eq!(plan.login_mode, AccessMode::Admin);
         assert!(!plan.db_guard);
     }
@@ -464,13 +429,9 @@ mod tests {
         // Unknown needs Admin, so the login falls back to the Manage ceiling,
         // which still permits the known SchemaChange statement.
         let p = profile("manage", "");
-        let a = approvals(FP, r#"["view"]"#);
-        let mut stmts = unknown();
-        stmts.extend(classify("CREATE TABLE t (a int)").into_iter().map(|mut s| {
-            s.index = 1;
-            s
-        }));
-        let plan = plan_run(App::Studio, AccessMode::View, &p, &stmts, Some(&fp()), &a).unwrap();
+        let prep = prepared("SELECT pg_advisory_lock(1); CREATE TABLE t (a int)");
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let plan = plan_script(App::Studio, AccessMode::View, &p, &prep, &a).unwrap();
         assert_eq!(plan.login_mode, AccessMode::Manage);
         assert!(!plan.approval.unwrap().verified);
     }
@@ -478,16 +439,9 @@ mod tests {
     #[test]
     fn scout_blocks_known_writes_even_if_approved() {
         let p = profile("admin", "");
-        let a = approvals(FP, r#"["view"]"#);
-        let err = plan_run(
-            App::Scout,
-            AccessMode::View,
-            &p,
-            &classify("SELECT 1; DELETE FROM t; DROP TABLE t"),
-            Some(&fp()),
-            &a,
-        )
-        .unwrap_err();
+        let prep = prepared("SELECT 1; DELETE FROM t; DROP TABLE t");
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let err = plan_script(App::Scout, AccessMode::View, &p, &prep, &a).unwrap_err();
         assert_eq!(
             err,
             RunDenied::ScoutWrite {
@@ -500,16 +454,9 @@ mod tests {
     #[test]
     fn scout_allows_approved_unknown_as_view() {
         let p = profile("admin", "");
-        let a = approvals(FP, r#"["view"]"#);
-        let plan = plan_run(
-            App::Scout,
-            AccessMode::View,
-            &p,
-            &unknown(),
-            Some(&fp()),
-            &a,
-        )
-        .unwrap();
+        let prep = prepared("SELECT pg_advisory_lock(1)");
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let plan = plan_script(App::Scout, AccessMode::View, &p, &prep, &a).unwrap();
         assert_eq!(plan.login_mode, AccessMode::View);
         assert!(plan.db_guard);
         assert!(!plan.approval.unwrap().verified);
@@ -520,30 +467,15 @@ mod tests {
         // A non-View mode passed for DataScout is treated as View: an approval
         // for Admin does not apply, and the login stays View.
         let p = profile("admin", "");
-        let admin_only = approvals(FP, r#"["admin"]"#);
-        let err = plan_run(
-            App::Scout,
-            AccessMode::Admin,
-            &p,
-            &unknown(),
-            Some(&fp()),
-            &admin_only,
-        )
-        .unwrap_err();
+        let prep = prepared("SELECT pg_advisory_lock(1)");
+        let admin_only = approvals(prep.fingerprint().as_str(), r#"["admin"]"#);
+        let err = plan_script(App::Scout, AccessMode::Admin, &p, &prep, &admin_only).unwrap_err();
         let RunDenied::NotPermitted(denied) = err else {
             panic!("expected NotPermitted, got {err:?}");
         };
         assert_eq!(denied.mode, AccessMode::View);
 
-        let plan = plan_run(
-            App::Scout,
-            AccessMode::Admin,
-            &p,
-            &classify("SELECT 1"),
-            None,
-            &[],
-        )
-        .unwrap();
+        let plan = plan_adhoc(App::Scout, AccessMode::Admin, &p, &classify("SELECT 1")).unwrap();
         assert_eq!(plan.login_mode, AccessMode::View);
         assert!(plan.db_guard);
     }
@@ -551,15 +483,8 @@ mod tests {
     #[test]
     fn mode_above_ceiling_never_runs() {
         let p = profile("view", "");
-        let err = plan_run(
-            App::Studio,
-            AccessMode::Admin,
-            &p,
-            &classify("SELECT 1"),
-            None,
-            &[],
-        )
-        .unwrap_err();
+        let err =
+            plan_adhoc(App::Studio, AccessMode::Admin, &p, &classify("SELECT 1")).unwrap_err();
         assert_eq!(
             err,
             RunDenied::ModeAboveCeiling {
@@ -570,31 +495,37 @@ mod tests {
     }
 
     #[test]
-    fn ad_hoc_text_never_approved() {
-        let p = profile("admin", "");
-        let a = approvals(FP, r#"["view"]"#);
-        let err = plan_run(
+    fn plan_adhoc_never_uses_approvals() {
+        let p_admin = profile("admin", "");
+        let err = plan_adhoc(
             App::Studio,
             AccessMode::View,
-            &p,
+            &p_admin,
             &classify("DELETE FROM t"),
-            None,
-            &a,
         )
         .unwrap_err();
         assert!(matches!(err, RunDenied::NotPermitted(_)), "{err:?}");
+
+        let p_edit = profile("edit", "");
+        let plan = plan_adhoc(
+            App::Studio,
+            AccessMode::Edit,
+            &p_edit,
+            &classify("DELETE FROM t"),
+        )
+        .unwrap();
+        assert!(plan.approval.is_none());
+        assert_eq!(plan.login_mode, AccessMode::Edit);
     }
 
     #[test]
     fn transaction_control_runs_in_view() {
         let p = profile("view", "");
-        let plan = plan_run(
+        let plan = plan_adhoc(
             App::Scout,
             AccessMode::View,
             &p,
             &classify("BEGIN; SELECT 1; COMMIT"),
-            None,
-            &[],
         )
         .unwrap();
         assert_eq!(plan.login_mode, AccessMode::View);
@@ -602,15 +533,12 @@ mod tests {
 
     #[test]
     fn plan_script_uses_classified_parameterised_sql() {
-        use crate::script::{load_script, prepare};
-        use datagear::sql::SqlDialect;
-
-        let d = SqlDialect::postgres();
-        let src = "-- dbc:script\n-- name = \"x\"\n-- [vars.ID]\n-- type = \"integer\"\nDELETE FROM t WHERE id = {{ID}}\n";
-        let prepared = prepare(load_script(src, &d).unwrap(), &d).unwrap();
+        let prep = prepared(
+            "-- dbc:script\n-- name = \"x\"\n-- [vars.ID]\n-- type = \"integer\"\nDELETE FROM t WHERE id = {{ID}}\n",
+        );
         let p = profile("admin", "");
-        let a = approvals(prepared.fingerprint().as_str(), r#"["view"]"#);
-        let err = plan_script(App::Scout, AccessMode::View, &p, &prepared, &a).unwrap_err();
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let err = plan_script(App::Scout, AccessMode::View, &p, &prep, &a).unwrap_err();
         assert_eq!(
             err,
             RunDenied::ScoutWrite {
@@ -623,49 +551,41 @@ mod tests {
     #[test]
     fn approval_for_other_connection_denied() {
         let p = profile("admin", "");
+        let prep = prepared("DELETE FROM t");
         let a = parse_approvals(&format!(
             r#"
             [[approval]]
             script = "s.sql"
-            fingerprint = "{FP}"
+            fingerprint = "{}"
             modes = ["view"]
             connections = ["other"]
             approved_by = "Pat"
             approved_at = 2026-12-03T10:00:00Z
-            "#
+            "#,
+            prep.fingerprint()
         ))
         .unwrap()
         .approvals;
-        let err = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &classify("DELETE FROM t"),
-            Some(&fp()),
-            &a,
-        )
-        .unwrap_err();
+        let err = plan_script(App::Studio, AccessMode::View, &p, &prep, &a).unwrap_err();
         assert!(matches!(err, RunDenied::NotPermitted(_)), "{err:?}");
     }
 
     #[test]
     fn scout_read_and_unknown_approved_unverified() {
-        use StatementKind::{Read, Unknown};
         let p = profile("admin", "");
-        let a = approvals(FP, r#"["view"]"#);
-        let stmts = kinds(&[Read, Unknown]);
-        let plan = plan_run(App::Scout, AccessMode::View, &p, &stmts, Some(&fp()), &a).unwrap();
+        let prep = prepared("SELECT 1; SELECT pg_advisory_lock(1)");
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let plan = plan_script(App::Scout, AccessMode::View, &p, &prep, &a).unwrap();
         assert_eq!(plan.login_mode, AccessMode::View);
         assert!(!plan.approval.unwrap().verified);
     }
 
     #[test]
     fn unknown_with_write_capped_at_edit() {
-        use StatementKind::{DataWrite, Unknown};
         let p = profile("edit", "");
-        let a = approvals(FP, r#"["view"]"#);
-        let stmts = kinds(&[Unknown, DataWrite]);
-        let plan = plan_run(App::Studio, AccessMode::View, &p, &stmts, Some(&fp()), &a).unwrap();
+        let prep = prepared("SELECT pg_advisory_lock(1); DELETE FROM t");
+        let a = approvals(prep.fingerprint().as_str(), r#"["view"]"#);
+        let plan = plan_script(App::Studio, AccessMode::View, &p, &prep, &a).unwrap();
         assert_eq!(plan.login_mode, AccessMode::Edit);
         assert!(!plan.approval.unwrap().verified);
     }
@@ -673,15 +593,7 @@ mod tests {
     #[test]
     fn db_guard_off_in_profile_stays_off() {
         let p = profile("view", "db_guard = false");
-        let plan = plan_run(
-            App::Studio,
-            AccessMode::View,
-            &p,
-            &classify("SELECT 1"),
-            None,
-            &[],
-        )
-        .unwrap();
+        let plan = plan_adhoc(App::Studio, AccessMode::View, &p, &classify("SELECT 1")).unwrap();
         assert_eq!(plan.login_mode, AccessMode::View);
         assert!(!plan.db_guard);
     }
@@ -689,7 +601,7 @@ mod tests {
     #[test]
     fn empty_script_runs_in_session_mode() {
         let p = profile("admin", "");
-        let plan = plan_run(App::Studio, AccessMode::Edit, &p, &[], None, &[]).unwrap();
+        let plan = plan_adhoc(App::Studio, AccessMode::Edit, &p, &[]).unwrap();
         assert_eq!(plan.login_mode, AccessMode::Edit);
         assert!(plan.approval.is_none());
     }

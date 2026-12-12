@@ -51,6 +51,8 @@ pub struct Script {
     pub file: ScriptFile,
     /// The body with placeholders and the variable bound to each.
     pub parameterized: Parameterized,
+    /// The dialect id the script was loaded for.
+    pub dialect_id: String,
 }
 
 /// Why a script could not be loaded.
@@ -240,5 +242,6 @@ pub fn load_script(src: &str, dialect: &dyn Dialect) -> Result<Script, ScriptErr
     Ok(Script {
         file,
         parameterized,
+        dialect_id: dialect.id().to_owned(),
     })
 }
