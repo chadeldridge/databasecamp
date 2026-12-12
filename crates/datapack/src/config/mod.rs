@@ -10,4 +10,6 @@ mod profile;
 pub use datagear::TlsMode;
 pub(crate) use load::locate_error;
 pub use load::{default_profiles_path, load_profiles, parse_profiles};
-pub use profile::{ConfigError, ConnectionProfile, CredentialRef, ProfilesFile};
+pub use profile::{
+    ConfigError, ConnectionProfile, CredentialRef, ProfilesFile, SshAuth, SshConfig,
+};
