@@ -12,6 +12,8 @@
 //! - [`driver`]: the [`Driver`], [`Connection`] and [`Canceller`] traits,
 //!   connection configuration, result values and schema tree types.
 //!   [`DriverError`] messages never include credentials.
+//! - `tls` (feature `tls`): builds verified `rustls::ClientConfig` values
+//!   matching a [`TlsMode`].
 //!
 //! # Limits
 //!
@@ -48,6 +50,8 @@ pub mod template;
 
 #[cfg(feature = "sql")]
 pub mod sql;
+#[cfg(feature = "tls")]
+pub mod tls;
 
 pub use dialect::{Classified, Dialect};
 pub use driver::{

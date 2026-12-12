@@ -19,11 +19,14 @@ name = "datagear"
 default = ["sql"]
 serde = ["dep:serde"]
 sql = ["dep:sqlparser"]
+tls = ["dep:rustls", "dep:rustls-platform-verifier"]
 
 [dependencies]
 async-trait.workspace = true
 secrecy.workspace = true
 thiserror.workspace = true
+rustls = { workspace = true, optional = true }
+rustls-platform-verifier = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 sqlparser = { workspace = true, optional = true }
 
