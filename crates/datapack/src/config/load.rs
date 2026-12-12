@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
 use toml::{Table, Value};
 
 use super::profile::{ConfigError, ProfilesFile};
@@ -44,7 +43,7 @@ pub fn load_profiles(path: &Path) -> Result<ProfilesFile, ConfigError> {
 #[must_use]
 pub fn default_profiles_path() -> Option<PathBuf> {
     Some(
-        ProjectDirs::from("", "", "dbc")?
+        crate::paths::project_dirs()?
             .config_dir()
             .join("connections.toml"),
     )

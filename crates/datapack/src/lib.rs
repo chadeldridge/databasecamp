@@ -5,12 +5,15 @@
 //! - [`config`]: connection profiles loaded from TOML; secrets are never stored in them.
 //! - [`credential`]: secret stores (OS keychain, encrypted vault file, in-memory)
 //!   and credential resolution into driver [`Credentials`](datagear::Credentials).
-//! - [`registry`]: registry of database [`Driver`](datagear::Driver)s keyed by id.
-//! - [`script`]: saved script files with `{{name}}` variable declarations, script
-//!   fingerprints, approvals, and trust for shared script libraries.
 //! - [`guard`]: statement authorization against the current access mode, the
 //!   mode state machine (ceiling, escalation, idle revert), and planning of
 //!   approved runs.
+//! - [`paths`]: platform-appropriate configuration, data, and runtime paths.
+//! - [`registry`]: registry of database [`Driver`](datagear::Driver)s keyed by id.
+//! - [`script`]: saved script files with `{{name}}` variable declarations, script
+//!   fingerprints, approvals, and trust for shared script libraries.
+//! - [`session`]: live database sessions with mode-aware logins, idle revert,
+//!   and database read-only guard control.
 //! - [`tunnel`]: SSH tunnels with `known_hosts` verification and local
 //!   Unix-socket port forwarding.
 //!
@@ -33,6 +36,8 @@
 pub mod config;
 pub mod credential;
 pub mod guard;
+pub mod paths;
 pub mod registry;
 pub mod script;
+pub mod session;
 pub mod tunnel;
