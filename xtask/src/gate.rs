@@ -260,21 +260,25 @@ pub static GATES: &[Gate] = &[
     },
     Gate {
         name: "release-check",
-        description: "cargo publish dry run for publishable crates",
+        description: "package publishable crates and verify against local workspace",
         stages: &[Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
         run: |_| {
+            // Crates are not published yet (`publish = false` in release-plz.toml),
+            // so package metadata/tarballs are checked without registry verification
+            // and compilation is verified against the local workspace.
             crate::run::cargo(&[
-                "publish",
+                "package",
                 "--workspace",
-                "--dry-run",
+                "--no-verify",
                 "--locked",
                 "--exclude",
                 "xtask",
                 "--exclude",
                 "dbc-gui",
-            ])
+            ])?;
+            crate::run::cargo(&["check", "--workspace", "--locked"])
         },
     },
     Gate {
