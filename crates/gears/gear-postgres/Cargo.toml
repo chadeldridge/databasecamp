@@ -16,7 +16,14 @@ keywords = ["postgresql", "database", "sql", "driver"]
 name = "gear_postgres"
 
 [dependencies]
-datagear.workspace = true
+datagear = { workspace = true, features = ["tls"] }
+tokio.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
+rustls.workspace = true
+secrecy.workspace = true
 
 [lints]
 workspace = true
