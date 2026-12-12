@@ -16,13 +16,17 @@
 //! permission. Use database-level controls (read-only sessions, separate
 //! logins) where you need a guarantee. Known classifier limits:
 //!
-//! - The side-effecting function list (for example `set_config`, `nextval`,
+//! - The side-effecting function list (for example `set_config`,
 //!   `pg_advisory_*`, `lo_*`, `dblink*`, `get_lock`) is a known list, not an
 //!   exhaustive one. A call to a listed function anywhere in a statement makes
 //!   it `Unknown`, so it requires Admin; an unlisted function with side effects
 //!   still classifies as a read.
-//! - As a consequence, DDL that merely mentions a listed function, such as
-//!   `CREATE TABLE t (id int DEFAULT nextval('s'))`, also needs Admin.
+//! - Locking reads (`FOR UPDATE`, `FOR SHARE`) and sequence calls (`nextval`,
+//!   `setval`) classify as `DataWrite`, except `nextval` stored as a column
+//!   default (`CREATE TABLE ... DEFAULT`, `ALTER TABLE ... SET DEFAULT`),
+//!   which is exempt so schema DDL remains `SchemaChange`.
+//! - `FOR KEY SHARE`, `FOR NO KEY UPDATE`, and MySQL `LOCK IN SHARE MODE` do
+//!   not parse in sqlparser 0.64 and fail closed to `Unknown` (Admin).
 //! - MySQL `LOAD DATA` classifies as `Unknown` (so it requires Admin), because
 //!   sqlparser 0.64 cannot parse it for MySQL.
 //! - `COPY ... TO '<file>'` classifies as `Unknown` (Admin only). `COPY ... TO

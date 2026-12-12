@@ -27,7 +27,6 @@ fn check(cases: &[(&(dyn Dialect + Sync), &str, &[StatementKind])]) {
 fn reads() {
     check(&[
         (PG, "SELECT 1", &[Read]),
-        (PG, "SELECT * FROM t FOR UPDATE", &[Read]),
         (PG, "EXPLAIN SELECT 1", &[Read]),
         (PG, "EXPLAIN DELETE FROM t", &[Read]),
         (PG, "COPY t TO STDOUT", &[Read]),
@@ -199,11 +198,6 @@ fn unknown_and_empty() {
         (PG, "VACUUM t", &[Unknown]),
         (PG, "COPY t TO PROGRAM 'rm -rf /'", &[Unknown]),
         (PG, "COPY t FROM PROGRAM 'curl x'", &[Unknown]),
-        (
-            PG,
-            "CREATE TABLE t (id int DEFAULT nextval('s'))",
-            &[Unknown],
-        ),
         (PG, "-- just a comment", &[]),
         (PG, "", &[]),
     ]);
@@ -250,7 +244,6 @@ fn side_effecting_functions_are_unknown() {
             "SELECT set_config('default_transaction_read_only','off',false)",
             &[Unknown],
         ),
-        (PG, "SELECT nextval('s')", &[Unknown]),
         (PG, "SELECT pg_terminate_backend(1)", &[Unknown]),
         (PG, "SELECT lo_import('/etc/passwd')", &[Unknown]),
         (PG, "SELECT * FROM dblink('x','y') AS t(a int)", &[Unknown]),
@@ -262,12 +255,6 @@ fn side_effecting_functions_are_unknown() {
         ),
         (PG, "SELECT SET_CONFIG('a','b',false)", &[Unknown]),
         (PG, "SELECT pg_file_write('f','x',false)", &[Unknown]),
-        (
-            PG,
-            "SELECT 1 FROM t WHERE a IN (SELECT setval('s', 1))",
-            &[Unknown],
-        ),
-        (PG, "INSERT INTO t VALUES (nextval('s'))", &[Unknown]),
         (MY, "SELECT GET_LOCK('x', 1)", &[Unknown]),
         (MY, "SELECT release_all_locks()", &[Unknown]),
         // No false positives on ordinary functions and subqueries.
@@ -517,4 +504,99 @@ fn deep_statement_nesting_is_unknown_not_a_crash() {
 fn long_flat_expression_is_not_a_crash() {
     let sum = format!("SELECT 1{}", " + 1".repeat(200_000));
     check(&[(PG, &sum, &[Read])]);
+}
+
+#[test]
+fn locking_reads_and_sequences() {
+    check(&[
+        (PG, "SELECT * FROM t FOR UPDATE", &[DataWrite]),
+        (PG, "SELECT * FROM t FOR SHARE", &[DataWrite]),
+        (MY, "SELECT * FROM t FOR UPDATE", &[DataWrite]),
+        (MY, "SELECT * FROM t FOR SHARE", &[DataWrite]),
+        (MY, "SELECT * FROM t FOR UPDATE SKIP LOCKED", &[DataWrite]),
+        (
+            PG,
+            "WITH x AS (SELECT * FROM t FOR UPDATE) SELECT * FROM x",
+            &[DataWrite],
+        ),
+        (
+            PG,
+            "SELECT * FROM (SELECT * FROM t FOR UPDATE) s",
+            &[DataWrite],
+        ),
+        (
+            PG,
+            "SELECT * FROM t WHERE id IN (SELECT id FROM u FOR UPDATE)",
+            &[DataWrite],
+        ),
+        (PG, "EXPLAIN SELECT * FROM t FOR UPDATE", &[Read]),
+        (
+            PG,
+            "EXPLAIN ANALYZE SELECT * FROM t FOR UPDATE",
+            &[DataWrite],
+        ),
+        // R1: not parsed by sqlparser 0.64, so they fail closed.
+        (PG, "SELECT * FROM t FOR KEY SHARE", &[Unknown]),
+        (PG, "SELECT * FROM t FOR NO KEY UPDATE", &[Unknown]),
+        (MY, "SELECT * FROM t LOCK IN SHARE MODE", &[Unknown]),
+        (PG, "SELECT nextval('s')", &[DataWrite]),
+        (PG, "SELECT setval('s', 42)", &[DataWrite]),
+        (
+            PG,
+            "SELECT pg_catalog.setval('t_id_seq', 42, true)",
+            &[DataWrite],
+        ),
+        (PG, "SELECT * FROM nextval('s')", &[DataWrite]),
+        (PG, "INSERT INTO t VALUES (nextval('s'))", &[DataWrite]),
+        (
+            PG,
+            "CREATE TABLE t (id int DEFAULT nextval('s'))",
+            &[SchemaChange],
+        ),
+        (
+            PG,
+            "ALTER TABLE ONLY t ALTER COLUMN id SET DEFAULT nextval('t_id_seq'::regclass)",
+            &[SchemaChange],
+        ),
+        (
+            PG,
+            "CREATE TABLE t (id int DEFAULT coalesce(nextval('s'), 0))",
+            &[SchemaChange],
+        ),
+        // Postgres evaluates volatile defaults for every existing row on ADD COLUMN (rewriting the table and advancing the sequence), so ADD COLUMN ... DEFAULT nextval(...) is SchemaChange + DataWrite -> Unknown.
+        (
+            PG,
+            "ALTER TABLE t ADD COLUMN id int DEFAULT nextval('s')",
+            &[Unknown],
+        ),
+        // R2 and decision 26: only nextval in a stored default is exempt.
+        (
+            PG,
+            "CREATE TABLE t (id int DEFAULT setval('s', 1))",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE TABLE t (id int DEFAULT set_config('a', 'b', false))",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE TABLE t2 AS SELECT nextval('s') AS id",
+            &[Unknown],
+        ),
+        // Unchanged.
+        (PG, "SELECT pg_advisory_lock(1)", &[Unknown]),
+        (PG, "SELECT * FROM nextval", &[Read]),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT nextval(''s'')'",
+            &[Unknown],
+        ),
+        (
+            PG,
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1 FROM t FOR UPDATE'",
+            &[Unknown],
+        ),
+    ]);
 }

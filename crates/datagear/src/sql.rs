@@ -195,7 +195,7 @@ impl Ctx<'_> {
         if fx.side_effect_call {
             return StatementKind::Unknown;
         }
-        let nested = match (fx.writes, fx.creates) {
+        let nested = match (fx.writes || fx.locks || fx.sequence_call, fx.creates) {
             (false, false) => StatementKind::Read,
             (true, false) => StatementKind::DataWrite,
             (false, true) => StatementKind::SchemaChange,
@@ -370,7 +370,7 @@ fn is_sql_language(language: Option<&Ident>) -> bool {
 /// Whether the effects walk finds nothing but reads in `stmt`.
 fn only_reads(stmt: &Statement) -> bool {
     let fx = effects::statement_effects(stmt);
-    !(fx.side_effect_call || fx.writes || fx.creates)
+    !(fx.side_effect_call || fx.writes || fx.creates || fx.locks || fx.sequence_call)
 }
 
 fn is_data_write(s: &Statement) -> bool {
