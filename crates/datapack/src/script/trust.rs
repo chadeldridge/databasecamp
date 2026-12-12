@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use super::fingerprint::sha256_text;
@@ -98,11 +97,7 @@ impl TrustStore {
     /// The default trust file, `trust.toml` in the app data directory.
     #[must_use]
     pub fn default_path() -> Option<PathBuf> {
-        Some(
-            ProjectDirs::from("", "", "dbc")?
-                .data_dir()
-                .join("trust.toml"),
-        )
+        Some(crate::paths::project_dirs()?.data_dir().join("trust.toml"))
     }
 
     /// The trust state of `library_dir` whose `approvals.toml` reads
