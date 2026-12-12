@@ -27,6 +27,7 @@ gear-bigquery = { package = "dbc-gear-bigquery", path = "crates/gears/gear-bigqu
 gear-gcp = { package = "dbc-gear-gcp", path = "crates/gears/gear-gcp", version = "0.1.0" }
 # Third-party crates: see the design spec; added only after approval.
 async-trait = "0.1"
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "aws-lc-rs", "tls12"] }
 rustls = "0.23"
 rustls-platform-verifier = "0.7"
 thiserror = "2.0"

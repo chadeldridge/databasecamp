@@ -17,6 +17,10 @@ name = "gear_mysql"
 
 [dependencies]
 datagear.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+mysql_async.workspace = true
+secrecy.workspace = true
 
 [lints]
 workspace = true
