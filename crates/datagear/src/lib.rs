@@ -9,6 +9,9 @@
 //!   and ready-made `SqlDialect`s for PostgreSQL, MySQL and BigQuery.
 //! - [`template`]: script variables (`{{name}}`) and their conversion to bound
 //!   parameters.
+//! - [`driver`]: the [`Driver`], [`Connection`] and [`Canceller`] traits,
+//!   connection configuration, result values and schema tree types.
+//!   [`DriverError`] messages never include credentials.
 //!
 //! # Limits
 //!
@@ -37,6 +40,7 @@
 //!   `Unknown`, so only Admin may run them.
 
 mod dialect;
+pub mod driver;
 mod error;
 mod mode;
 mod statement;
@@ -46,6 +50,11 @@ pub mod template;
 pub mod sql;
 
 pub use dialect::{Classified, Dialect};
+pub use driver::{
+    Canceller, Column, ColumnNode, ConnectConfig, Connection, Credentials, Driver, DriverError,
+    Endpoint, ExecOpts, ExecRequest, GuardSupport, SchemaNode, SchemaTree, StatementResult,
+    TableKind, TableNode, TlsMode, Value,
+};
 pub use error::ParseModeError;
 pub use mode::AccessMode;
 pub use statement::StatementKind;

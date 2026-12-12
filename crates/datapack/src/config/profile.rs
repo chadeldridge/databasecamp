@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use datagear::AccessMode;
+use datagear::{AccessMode, TlsMode};
 use serde::{Deserialize, Serialize};
 
 use crate::credential::CredentialKey;
@@ -69,21 +69,6 @@ impl ConnectionProfile {
     pub fn credential_for(&self, mode: AccessMode) -> &CredentialRef {
         self.mode_credentials.get(&mode).unwrap_or(&self.credential)
     }
-}
-
-/// How the server certificate is verified. Weakening this is always explicit.
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
-#[serde(rename_all = "kebab-case")]
-pub enum TlsMode {
-    /// Verify the certificate chain and host name.
-    #[default]
-    VerifyFull,
-    /// Verify the certificate chain only.
-    VerifyCa,
-    /// Encrypt but do not verify the server.
-    InsecureSkipVerify,
-    /// No TLS.
-    Disabled,
 }
 
 /// A reference to where a credential lives. Never the secret itself.

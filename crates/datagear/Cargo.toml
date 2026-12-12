@@ -21,6 +21,7 @@ serde = ["dep:serde"]
 sql = ["dep:sqlparser"]
 
 [dependencies]
+async-trait.workspace = true
 secrecy.workspace = true
 thiserror.workspace = true
 serde = { workspace = true, optional = true }
@@ -28,6 +29,7 @@ sqlparser = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true
