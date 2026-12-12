@@ -3,7 +3,9 @@
 //! Modules:
 //!
 //! - [`config`]: connection profiles loaded from TOML; secrets are never stored in them.
-//! - [`credential`]: secret stores (OS keychain, encrypted vault file, in-memory).
+//! - [`credential`]: secret stores (OS keychain, encrypted vault file, in-memory)
+//!   and credential resolution into driver [`Credentials`](datagear::Credentials).
+//! - [`registry`]: registry of database [`Driver`](datagear::Driver)s keyed by id.
 //! - [`script`]: saved script files with `{{name}}` variable declarations, script
 //!   fingerprints, approvals, and trust for shared script libraries.
 //! - [`guard`]: statement authorization against the current access mode, the
@@ -29,4 +31,5 @@
 pub mod config;
 pub mod credential;
 pub mod guard;
+pub mod registry;
 pub mod script;
