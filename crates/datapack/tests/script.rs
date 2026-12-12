@@ -518,4 +518,18 @@ mod prepared {
         let p = prepare(load_script("SELECT 1; SELECT 2\n", &d).unwrap(), &d).unwrap();
         assert_eq!(kinds(p.statements()), [Read, Read]);
     }
+
+    #[test]
+    fn prepare_rejects_other_dialect() {
+        let script = load_script("SELECT 1\n", &SqlDialect::postgres()).unwrap();
+        let err = prepare(script, &SqlDialect::mysql()).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                ScriptError::DialectMismatch { expected, found }
+                    if expected == "mysql" && found == "postgres"
+            ),
+            "{err:?}"
+        );
+    }
 }

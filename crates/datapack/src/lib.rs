@@ -22,7 +22,7 @@
 //!
 //! Sessions (Phase 2) must classify ad-hoc text with [`guard::classify_checked`]
 //! rather than calling the dialect directly, and plan its runs with
-//! [`guard::plan_run`]. Saved scripts go through [`script::prepare`] and
+//! [`guard::plan_adhoc`]. Saved scripts go through [`script::prepare`] and
 //! [`guard::plan_script`], and run [`script::PreparedScript::sql`] with its
 //! parameters bound.
 

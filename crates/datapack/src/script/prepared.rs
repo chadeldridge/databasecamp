@@ -27,7 +27,7 @@ pub struct PreparedScript {
 /// Classifies `script`'s parameterised SQL with [`classify_checked`] and
 /// computes its [`fingerprint()`] for `dialect`.
 ///
-/// `script` should have been loaded for the same dialect.
+/// `script` must have been loaded for the same dialect.
 ///
 /// A script with variables must be a single statement, for every dialect:
 /// PostgreSQL's extended protocol and MySQL's prepared statements bind
@@ -35,9 +35,16 @@ pub struct PreparedScript {
 ///
 /// # Errors
 ///
-/// [`ScriptError::MultiStatementVariables`] when the script has at least one
-/// variable and more than one statement.
+/// [`ScriptError::DialectMismatch`] when `script` was loaded for a different
+/// dialect, or [`ScriptError::MultiStatementVariables`] when the script has at
+/// least one variable and more than one statement.
 pub fn prepare(script: Script, dialect: &dyn Dialect) -> Result<PreparedScript, ScriptError> {
+    if script.dialect_id != dialect.id() {
+        return Err(ScriptError::DialectMismatch {
+            expected: dialect.id().to_owned(),
+            found: script.dialect_id,
+        });
+    }
     let stmts = classify_checked(dialect, &script.parameterized.sql);
     if !script.parameterized.params.is_empty() && stmts.len() > 1 {
         return Err(ScriptError::MultiStatementVariables {
