@@ -9,12 +9,14 @@
 
 mod keyring;
 mod memory;
+mod resolve;
 mod vault;
 
 use std::fmt;
 
 pub use keyring::KeyringStore;
 pub use memory::MemoryStore;
+pub use resolve::{ResolveError, resolve};
 pub use secrecy::{ExposeSecret, SecretString};
 pub use vault::VaultStore;
 
