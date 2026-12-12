@@ -1,7 +1,11 @@
-use datagear::{Column, DriverError, StatementResult, Value};
-use mysql_async::{Conn, consts::ColumnType, prelude::Queryable};
+use datagear::{Column, DriverError, StatementResult, Value, template::ParamValue};
+use mysql_async::{
+    Conn, Params, QueryResult,
+    consts::ColumnType,
+    prelude::{Protocol, Queryable},
+};
 
-use crate::error;
+use crate::{error, params};
 
 pub(crate) enum Event {
     Columns(Vec<Column>),
@@ -84,6 +88,10 @@ impl Collector {
 }
 
 pub(crate) fn cell_from_text(val: mysql_async::Value) -> Value {
+    cell_from_binary(val, ColumnType::MYSQL_TYPE_DATETIME)
+}
+
+pub(crate) fn cell_from_binary(val: mysql_async::Value, col_ty: ColumnType) -> Value {
     match val {
         mysql_async::Value::NULL => Value::Null,
         mysql_async::Value::Bytes(bytes) => match String::from_utf8(bytes) {
@@ -96,23 +104,34 @@ pub(crate) fn cell_from_text(val: mysql_async::Value) -> Value {
         }
         mysql_async::Value::Float(x) => Value::Float(f64::from(x)),
         mysql_async::Value::Double(x) => Value::Float(x),
-        mysql_async::Value::Date(year, month, day, 0, 0, 0, 0) => {
-            Value::Text(format!("{year:04}-{month:02}-{day:02}"))
-        }
-        mysql_async::Value::Date(year, month, day, hour, min, sec, 0) => Value::Text(format!(
-            "{year:04}-{month:02}-{day:02} {hour:02}:{min:02}:{sec:02}"
-        )),
-        mysql_async::Value::Date(year, month, day, hour, min, sec, usec) => Value::Text(format!(
-            "{year:04}-{month:02}-{day:02} {hour:02}:{min:02}:{sec:02}.{usec:06}"
-        )),
-        mysql_async::Value::Time(neg, days, hours, mins, secs, usecs) => {
-            let sign = if neg { "-" } else { "" };
-            let total_hours = u64::from(days) * 24 + u64::from(hours);
-            if usecs == 0 {
-                Value::Text(format!("{sign}{total_hours:02}:{mins:02}:{secs:02}"))
+        mysql_async::Value::Date(year, month, day, hour, min, sec, usec) => {
+            if matches!(
+                col_ty,
+                ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE
+            ) {
+                Value::Text(format!("{year:04}-{month:02}-{day:02}"))
+            } else if usec == 0 {
+                Value::Text(format!(
+                    "{year:04}-{month:02}-{day:02} {hour:02}:{min:02}:{sec:02}"
+                ))
             } else {
                 Value::Text(format!(
-                    "{sign}{total_hours:02}:{mins:02}:{secs:02}.{usecs:06}"
+                    "{year:04}-{month:02}-{day:02} {hour:02}:{min:02}:{sec:02}.{usec:06}"
+                ))
+            }
+        }
+        mysql_async::Value::Time(neg, days, hours, mins, secs, usecs) => {
+            let sign = if neg { "-" } else { "" };
+            let day_part = if days == 0 {
+                String::new()
+            } else {
+                format!("{days} ")
+            };
+            if usecs == 0 {
+                Value::Text(format!("{sign}{day_part}{hours:02}:{mins:02}:{secs:02}"))
+            } else {
+                Value::Text(format!(
+                    "{sign}{day_part}{hours:02}:{mins:02}:{secs:02}.{usecs:06}"
                 ))
             }
         }
@@ -157,8 +176,32 @@ pub(crate) async fn run_text(
     sql: &str,
     max_rows: usize,
 ) -> Result<Vec<StatementResult>, DriverError> {
+    let result = conn.query_iter(sql).await.map_err(error::map)?;
+    collect_query_result(result, max_rows).await
+}
+
+pub(crate) async fn run_exec(
+    conn: &mut Conn,
+    sql: &str,
+    bound: &[ParamValue],
+    max_rows: usize,
+) -> Result<Vec<StatementResult>, DriverError> {
+    let mysql_params: Vec<mysql_async::Value> = bound.iter().map(params::to_mysql).collect();
+    let result = conn
+        .exec_iter(sql, Params::Positional(mysql_params))
+        .await
+        .map_err(error::map)?;
+    collect_query_result(result, max_rows).await
+}
+
+async fn collect_query_result<P>(
+    mut result: QueryResult<'_, '_, P>,
+    max_rows: usize,
+) -> Result<Vec<StatementResult>, DriverError>
+where
+    P: Protocol,
+{
     let mut collector = Collector::new(max_rows);
-    let mut result = conn.query_iter(sql).await.map_err(error::map)?;
 
     while let Some(raw_cols) = result.columns() {
         if raw_cols.is_empty() {
@@ -166,6 +209,10 @@ pub(crate) async fn run_text(
             collector.push(Event::Ok(result.affected_rows()));
             while result.next().await.map_err(error::map)?.is_some() {}
         } else {
+            let col_types: Vec<ColumnType> = raw_cols
+                .iter()
+                .map(mysql_async::Column::column_type)
+                .collect();
             let cols = raw_cols
                 .iter()
                 .map(|c| Column {
@@ -178,7 +225,14 @@ pub(crate) async fn run_text(
                 let cells = row
                     .unwrap_raw()
                     .into_iter()
-                    .map(|opt| opt.map_or(Value::Null, cell_from_text))
+                    .enumerate()
+                    .map(|(idx, opt)| {
+                        let ty = col_types
+                            .get(idx)
+                            .copied()
+                            .unwrap_or(ColumnType::MYSQL_TYPE_VAR_STRING);
+                        opt.map_or(Value::Null, |v| cell_from_binary(v, ty))
+                    })
                     .collect();
                 collector.push(Event::Row(cells));
             }
@@ -195,7 +249,7 @@ mod tests {
     use datagear::{Column, Value};
     use mysql_async::consts::ColumnType;
 
-    use super::{Collector, Event, cell_from_text, sql_type_name};
+    use super::{Collector, Event, cell_from_binary, cell_from_text, sql_type_name};
 
     #[test]
     fn cap_keeps_first_rows_and_counts_all() {
@@ -278,5 +332,62 @@ mod tests {
         assert_eq!(sql_type_name(ColumnType::MYSQL_TYPE_LONG), "INT");
         assert_eq!(sql_type_name(ColumnType::MYSQL_TYPE_LONGLONG), "BIGINT");
         assert_eq!(sql_type_name(ColumnType::MYSQL_TYPE_DATETIME), "DATETIME");
+    }
+
+    #[test]
+    fn uint_overflow_is_text() {
+        assert_eq!(
+            cell_from_binary(
+                mysql_async::Value::UInt(42),
+                ColumnType::MYSQL_TYPE_LONGLONG
+            ),
+            Value::Int(42)
+        );
+        assert_eq!(
+            cell_from_binary(
+                mysql_async::Value::UInt(u64::MAX),
+                ColumnType::MYSQL_TYPE_LONGLONG
+            ),
+            Value::Text(u64::MAX.to_string())
+        );
+    }
+
+    #[test]
+    fn date_and_time_formatting() {
+        assert_eq!(
+            cell_from_binary(
+                mysql_async::Value::Date(2026, 3, 14, 0, 0, 0, 0),
+                ColumnType::MYSQL_TYPE_DATE
+            ),
+            Value::Text("2026-03-14".to_owned())
+        );
+        assert_eq!(
+            cell_from_binary(
+                mysql_async::Value::Date(2026, 3, 14, 0, 0, 0, 0),
+                ColumnType::MYSQL_TYPE_DATETIME
+            ),
+            Value::Text("2026-03-14 00:00:00".to_owned())
+        );
+        assert_eq!(
+            cell_from_binary(
+                mysql_async::Value::Date(2026, 3, 14, 9, 8, 7, 50),
+                ColumnType::MYSQL_TYPE_TIMESTAMP
+            ),
+            Value::Text("2026-03-14 09:08:07.000050".to_owned())
+        );
+        assert_eq!(
+            cell_from_binary(
+                mysql_async::Value::Time(false, 0, 2, 3, 4, 0),
+                ColumnType::MYSQL_TYPE_TIME
+            ),
+            Value::Text("02:03:04".to_owned())
+        );
+        assert_eq!(
+            cell_from_binary(
+                mysql_async::Value::Time(true, 1, 2, 3, 4, 5),
+                ColumnType::MYSQL_TYPE_TIME
+            ),
+            Value::Text("-1 02:03:04.000005".to_owned())
+        );
     }
 }
