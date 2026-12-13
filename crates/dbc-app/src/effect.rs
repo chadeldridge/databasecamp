@@ -1,0 +1,41 @@
+//! Side effects emitted by [`update`](crate::update()) and executed by the runtime.
+
+use std::time::Duration;
+
+use datagear::{AccessMode, ExecOpts};
+use datapack::config::ConnectionProfile;
+
+/// Impure operations requested by the pure state machine.
+#[derive(Clone, PartialEq, Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum Effect {
+    /// Open a database session for `profile`.
+    Connect {
+        /// Connection profile to open.
+        profile: ConnectionProfile,
+    },
+    /// Close the active database session.
+    Disconnect,
+    /// Execute ad-hoc SQL text against the active session.
+    RunAdhoc {
+        /// Exact SQL text to classify and execute.
+        text: String,
+        /// Per-execution limits.
+        opts: ExecOpts,
+    },
+    /// Cancel the currently running query.
+    Cancel,
+    /// Switch the active session's access mode.
+    SwitchMode {
+        /// Target access mode.
+        to: AccessMode,
+    },
+    /// Update the session's idle-revert timeout.
+    SetIdleRevert(Duration),
+    /// Introspect schemas, tables, and columns on the active session.
+    LoadSchema,
+    /// Run periodic session maintenance (such as idle-revert checks).
+    Tick,
+    /// Terminate the front-end event loop.
+    Quit,
+}

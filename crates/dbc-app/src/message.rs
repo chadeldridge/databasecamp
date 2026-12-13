@@ -1,0 +1,101 @@
+//! Application messages processed by [`update`](crate::update()).
+
+use std::time::Instant;
+
+use datagear::{AccessMode, SchemaTree};
+use datapack::session::RunOutcome;
+
+use crate::editor::{EditorMsg, EditorTabsMsg};
+use crate::input::Key;
+use crate::state::{ConnInfo, Focus, RunChoice};
+
+/// Why a session's access mode changed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModeChangeReason {
+    /// Explicitly requested by the user.
+    User,
+    /// Automatically reverted after the idle timeout elapsed.
+    IdleRevert,
+}
+
+/// Intents routed to the connections list pane.
+#[derive(Clone, Debug)]
+pub enum ListMsg {}
+
+/// Intents routed to the schema tree pane.
+#[derive(Clone, Debug)]
+pub enum TreeMsg {}
+
+/// Intents routed to the result grid pane.
+#[derive(Clone, Debug)]
+pub enum GridMsg {}
+
+/// Input events, user intents, and async runtime results for the TEA loop.
+#[derive(Clone, Debug)]
+pub enum Message {
+    /// Emitted once before the front-end event loop starts.
+    Started,
+    /// A normalized key event from the front end.
+    Key(Key),
+    /// Periodic clock tick supplied by the front end.
+    Tick(Instant),
+    /// Switch keyboard focus to a pane.
+    Focus(Focus),
+    /// Exit the application.
+    Quit,
+    /// Connect to the named profile.
+    Connect(String),
+    /// Disconnect the active session.
+    Disconnect,
+    /// Run the whole active editor buffer.
+    Run,
+    /// Run the selection or statement under the cursor.
+    RunAtCursor,
+    /// Run only the current selection.
+    RunSelection,
+    /// Confirm a choice in the run-choice overlay.
+    ConfirmRunChoice(RunChoice),
+    /// Cancel an in-flight query.
+    Cancel,
+    /// Introspect the connected database schema.
+    LoadSchema,
+    /// Request switching the session to a new access mode.
+    RequestMode(AccessMode),
+    /// Confirm the active confirmation overlay.
+    ConfirmYes,
+    /// Dismiss the active confirmation overlay.
+    ConfirmNo,
+    /// Runtime result: connection opened.
+    Connected(ConnInfo),
+    /// Runtime result: connection attempt failed.
+    ConnectFailed(String),
+    /// Runtime result: session closed.
+    Disconnected,
+    /// Runtime result: query execution finished.
+    RunFinished(RunOutcome),
+    /// Runtime result: query execution failed.
+    RunFailed(String),
+    /// Runtime result: schema introspection succeeded.
+    SchemaLoaded(SchemaTree),
+    /// Runtime result: schema introspection failed.
+    SchemaFailed(String),
+    /// Runtime result: session access mode changed.
+    ModeChanged {
+        /// New active access mode.
+        mode: AccessMode,
+        /// Reason the mode changed.
+        reason: ModeChangeReason,
+    },
+    /// Runtime result: access-mode change failed.
+    ModeFailed(String),
+    /// Intent routed to the active editor buffer.
+    Editor(EditorMsg),
+    /// Intent routed to the editor tab bar.
+    Tabs(EditorTabsMsg),
+    /// Intent routed to the result grid.
+    Grid(GridMsg),
+    /// Intent routed to the connections list.
+    Connections(ListMsg),
+    /// Intent routed to the schema tree.
+    Schema(TreeMsg),
+}
