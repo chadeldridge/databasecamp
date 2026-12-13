@@ -274,7 +274,9 @@ impl State {
     /// When disabling Vim mode while in Insert or Replace mode, closes the open undo group
     /// and resets Vim to Normal mode.
     pub fn set_vim_mode(&mut self, on: bool) {
-        if !on && let Some(crate::message::Message::Editor(editor_msg)) = self.vim.leave_insert() {
+        if (!on || self.vim.is_searching())
+            && let Some(crate::message::Message::Editor(editor_msg)) = self.vim.leave_insert()
+        {
             self.editor.current_mut().apply(editor_msg);
         }
         self.vim_mode = on;

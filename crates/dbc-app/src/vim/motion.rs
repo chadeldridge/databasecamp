@@ -1,6 +1,7 @@
 //! Pure Vim cursor, line, and word motions over a read-only [`Buffer`].
 
 use crate::editor::Buffer;
+use crate::vim::search::{self, SearchState};
 
 /// Kind of character-find motion recorded for `;` and `,` repetition.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -79,6 +80,10 @@ pub enum Motion {
     ParagraphFwd,
     /// Move backward to the previous empty line (`{`).
     ParagraphBack,
+    /// Repeat the last literal search in its original direction (`n` or `/<CR>`).
+    SearchNext,
+    /// Repeat the last literal search in the opposite direction (`N` or `?<CR>`).
+    SearchPrev,
 }
 
 /// How an operator interprets the range between the start cursor and [`Target::cursor`].
@@ -176,7 +181,9 @@ pub fn apply(
         Motion::FindBack(ch) => return apply_find(FindKind::Back, ch, buf, from, n, false),
         Motion::TillFwd(ch) => return apply_find(FindKind::TillFwd, ch, buf, from, n, false),
         Motion::TillBack(ch) => return apply_find(FindKind::TillBack, ch, buf, from, n, false),
-        Motion::RepeatFind | Motion::RepeatFindRev => return None,
+        Motion::RepeatFind | Motion::RepeatFindRev | Motion::SearchNext | Motion::SearchPrev => {
+            return None;
+        }
         Motion::MatchPair => return match_pair(buf, from),
         Motion::ParagraphFwd => plain(
             repeat(from, n, |p| paragraph_fwd(buf, p)),
@@ -251,6 +258,28 @@ pub fn apply_find(
             None
         }
     }
+}
+
+/// Applies a literal search `count` times starting at `from`.
+///
+/// Returns `(Target, wrapped)` with [`MotionKind::Exclusive`] for operator ranges, or `None`
+/// when the pattern is empty or not found.
+#[must_use]
+pub fn apply_search(
+    buf: &Buffer,
+    from: usize,
+    state: &SearchState,
+    count: usize,
+) -> Option<(Target, bool)> {
+    let n = count.max(1);
+    let mut pos = from.min(buf.len_chars());
+    let mut wrapped = false;
+    for _ in 0..n {
+        let (next, w) = search::find(buf, pos, state)?;
+        wrapped |= w;
+        pos = next;
+    }
+    Some((plain(pos, MotionKind::Exclusive), wrapped))
 }
 
 const fn plain(cursor: usize, kind: MotionKind) -> Target {

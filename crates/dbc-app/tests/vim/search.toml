@@ -1,0 +1,154 @@
+[[case]]
+name = "forward literal search"
+before = "‸foo bar baz"
+keys = "/bar<CR>"
+after = "foo ‸bar baz"
+nvim = "0.11"
+
+[[case]]
+name = "smartcase uppercase is case-sensitive"
+before = "‸bar Bar"
+keys = "/Bar<CR>"
+after = "bar ‸Bar"
+smartcase = true
+nvim = "0.11"
+
+[[case]]
+name = "smartcase lowercase matches uppercase"
+before = "‸foo BAR"
+keys = "/bar<CR>"
+after = "foo ‸BAR"
+smartcase = true
+nvim = "0.11"
+
+[[case]]
+name = "smartcase off is case-sensitive"
+before = "‸foo BAR"
+keys = "/bar<CR>"
+after = "‸foo BAR"
+smartcase = false
+nvim = "0.11"
+
+[[case]]
+name = "n repeats forward search"
+before = "‸a x a y a"
+keys = "/a<CR>n"
+after = "a x a y ‸a"
+nvim = "0.11"
+
+[[case]]
+name = "N reverses forward search"
+before = "‸a x a y a"
+keys = "/a<CR>nN"
+after = "a x ‸a y a"
+nvim = "0.11"
+
+[[case]]
+name = "2n repeats search with count"
+before = "‸a 1 a 2 a 3 a"
+keys = "/a<CR>2n"
+after = "a 1 a 2 a 3 ‸a"
+nvim = "0.11"
+
+[[case]]
+name = "backward search then n goes backward"
+before = "a x a y ‸a"
+keys = "?a<CR>n"
+after = "‸a x a y a"
+nvim = "0.11"
+
+[[case]]
+name = "backward search then N goes forward"
+before = "a x a y ‸a"
+keys = "?a<CR>nN"
+after = "a x ‸a y a"
+nvim = "0.11"
+
+[[case]]
+name = "forward search wraps around bottom"
+before = "foo ‸bar"
+keys = "/foo<CR>"
+after = "‸foo bar"
+nvim = "0.11"
+
+[[case]]
+name = "backward search wraps around top"
+before = "‸foo bar"
+keys = "?bar<CR>"
+after = "foo ‸bar"
+nvim = "0.11"
+
+[[case]]
+name = "star searches whole word forward"
+before = "‸foo foobar foo"
+keys = "*"
+after = "foo foobar ‸foo"
+nvim = "0.11"
+
+[[case]]
+name = "hash searches whole word backward"
+before = "foo foobar ‸foo"
+keys = "#"
+after = "‸foo foobar foo"
+nvim = "0.11"
+
+[[case]]
+name = "star on non-word char searches next word on line"
+before = "‸  foo bar foo"
+keys = "*"
+after = "  foo bar ‸foo"
+nvim = "0.11"
+
+[[case]]
+name = "star ignores case when smartcase is enabled"
+before = "‸Foo bar foo"
+keys = "*"
+after = "Foo bar ‸foo"
+smartcase = true
+nvim = "0.11"
+
+[[case]]
+name = "star is case-sensitive when smartcase is disabled"
+before = "‸Foo bar foo"
+keys = "*"
+after = "‸Foo bar foo"
+smartcase = false
+nvim = "0.11"
+
+[[case]]
+name = "search with no match leaves cursor"
+before = "ab‸c def"
+keys = "/zzz<CR>"
+after = "ab‸c def"
+nvim = "0.11"
+
+[[case]]
+name = "d slash deletes up to match exclusive"
+before = "‸abc"
+keys = "d/c<CR>"
+after = "‸c"
+register = { name = "\"", text = "ab", kind = "charwise" }
+nvim = "0.11"
+
+[[case]]
+name = "d question deletes backward exclusive"
+before = "ab‸c"
+keys = "d?a<CR>"
+after = "‸c"
+nvim = "0.11"
+
+[[case]]
+name = "Esc in search input restores cursor"
+before = "‸foo bar"
+keys = "/bar<Esc>"
+after = "‸foo bar"
+mode = "normal"
+nvim = "0.11"
+
+[[case]]
+name = "BS on empty search cancels to normal"
+before = "‸foo bar"
+keys = "/a<BS><BS>"
+after = "‸foo bar"
+mode = "normal"
+nvim = "0.11"
