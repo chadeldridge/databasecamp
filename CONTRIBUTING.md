@@ -40,12 +40,13 @@ Every quality gate is defined once in the private `xtask` crate. Git hooks and C
 
 ```
 cargo xtask setup              # install pinned tools and set core.hooksPath to .githooks
-cargo xtask check              # run every gate CI runs
+cargo xtask check              # run every local CI gate (skips integration)
 cargo xtask gate <name>        # run a single gate, e.g. fmt, clippy, test, typos
+cargo xtask gate integration   # run Docker-backed integration tests (requires Docker)
 cargo xtask gate --list        # list gates (add --json for the CI matrix)
 ```
 
-Run `cargo xtask setup` once after cloning. The hooks are thin shims over `cargo xtask hook`, so a commit that passes locally passes the same gates in CI.
+Run `cargo xtask setup` once after cloning. The hooks are thin shims over `cargo xtask hook`, so a commit that passes locally passes the same gates in CI. `integration` requires a running Docker daemon and is skipped by `cargo xtask check`; run it explicitly with `cargo xtask gate integration`.
 
 ## Minimum Supported Rust Version (MSRV)
 

@@ -122,7 +122,7 @@ fn check() -> ExitCode {
         args: Vec::new(),
     };
     let mut results = Vec::new();
-    for g in gate::for_stage(Stage::Ci) {
+    for g in gate::for_stage(Stage::Ci).filter(|g| g.local_check) {
         eprintln!("==> {}", g.name);
         let outcome = (g.run)(&ctx);
         if let Err(e) = &outcome {

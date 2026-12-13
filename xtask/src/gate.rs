@@ -99,6 +99,8 @@ pub struct Gate {
     pub ci_os: &'static [Os],
     /// CI `continue-on-error`.
     pub allow_failure: bool,
+    /// Included when running `cargo xtask check` locally.
+    pub local_check: bool,
     pub run: fn(&Ctx) -> Result<(), GateError>,
 }
 
@@ -109,6 +111,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::PreCommit, Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: |_| crate::run::cargo(&["fmt", "--all", "--check"]),
     },
     Gate {
@@ -117,6 +120,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::PreCommit, Stage::Ci],
         ci_os: &[Os::Ubuntu, Os::Macos],
         allow_failure: false,
+        local_check: true,
         run: |_| {
             crate::run::cargo(&[
                 "clippy",
@@ -135,6 +139,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::PrePush, Stage::Ci],
         ci_os: &[Os::Ubuntu, Os::Macos],
         allow_failure: false,
+        local_check: true,
         run: |_| {
             crate::run::require("cargo-nextest")?;
             crate::run::cargo(&[
@@ -153,6 +158,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: |_| {
             crate::run::tool_with_env(
                 "cargo",
@@ -167,6 +173,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::PrePush, Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: |_| {
             crate::run::require("cargo-deny")?;
             crate::run::cargo(&["deny", "check"])
@@ -178,6 +185,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::PreCommit, Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: |_| crate::run::tool("typos", &[]),
     },
     Gate {
@@ -186,6 +194,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: |_| {
             crate::run::require("cargo-hack")?;
             crate::run::cargo(&[
@@ -205,6 +214,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: true,
+        local_check: true,
         run: crate::semver::run,
     },
     Gate {
@@ -213,6 +223,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::PreCommit, Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: |ctx| {
             if ctx.stage == Stage::PreCommit {
                 crate::run::tool(
@@ -230,6 +241,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::PreCommit, Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: |_| {
             if std::path::Path::new(".github/workflows").is_dir() {
                 crate::run::tool("actionlint", &[])
@@ -244,6 +256,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::PreCommit, Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: |_| {
             let mut files: Vec<String> = std::fs::read_dir(".githooks")
                 .map_err(|e| GateError::Io {
@@ -264,6 +277,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: |_| {
             // Crates are not published yet (`publish = false` in release-plz.toml),
             // so package metadata/tarballs are checked without registry verification
@@ -287,6 +301,7 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::CommitMsg, Stage::PrePush, Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: crate::conventional::run,
     },
     Gate {
@@ -295,7 +310,51 @@ pub static GATES: &[Gate] = &[
         stages: &[Stage::PrePush, Stage::Ci],
         ci_os: &[Os::Ubuntu],
         allow_failure: false,
+        local_check: true,
         run: crate::trunk::run,
+    },
+    Gate {
+        name: "integration",
+        description: "gear and session tests against real databases (Docker)",
+        stages: &[Stage::Ci],
+        ci_os: &[Os::Ubuntu],
+        allow_failure: false,
+        local_check: false,
+        run: |_| {
+            const FEATURES: &str =
+                "dbc-gear-postgres/integration,dbc-gear-mysql/integration,dbc-pack/integration";
+            crate::run::require("cargo-nextest")?;
+            crate::run::cargo(&[
+                "clippy",
+                "--locked",
+                "--all-targets",
+                "-p",
+                "dbc-gear-postgres",
+                "-p",
+                "dbc-gear-mysql",
+                "-p",
+                "dbc-pack",
+                "--features",
+                FEATURES,
+                "--",
+                "-D",
+                "warnings",
+            ])?;
+            crate::run::cargo(&[
+                "nextest",
+                "run",
+                "--locked",
+                "-p",
+                "dbc-gear-postgres",
+                "-p",
+                "dbc-gear-mysql",
+                "-p",
+                "dbc-pack",
+                "--features",
+                FEATURES,
+                "--no-tests=fail",
+            ])
+        },
     },
 ];
 
@@ -405,5 +464,14 @@ mod tests {
             failed: vec!["a@1".to_string(), "b@2".to_string()],
         };
         assert!(e.to_string().ends_with("a@1, b@2"));
+    }
+
+    #[test]
+    fn integration_gate_is_ci_ubuntu_only_and_not_local_check() {
+        let g = find("integration").unwrap();
+        assert_eq!(g.stages, &[Stage::Ci]);
+        assert_eq!(g.ci_os, &[Os::Ubuntu]);
+        assert!(!g.local_check);
+        assert!(!g.allow_failure);
     }
 }
