@@ -40,6 +40,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         },
         Message::Connected(info) => {
             state.conn = Conn::Connected(info);
+            state.schema.loading = true;
             state.status.clear();
             vec![Effect::LoadSchema]
         }
@@ -51,6 +52,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::Disconnected => {
             state.conn = Conn::Disconnected;
             state.run = RunState::Idle;
+            state.schema.clear();
             Vec::new()
         }
         Message::Key(key) => handle_key(state, key, now),
@@ -61,12 +63,16 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
             }
             effects
         }
-        Message::LoadSchema => {
-            if matches!(state.conn, Conn::Connected(_)) {
-                vec![Effect::LoadSchema]
-            } else {
-                Vec::new()
-            }
+        Message::LoadSchema | Message::SchemaLoaded(_) | Message::SchemaFailed(_) => {
+            handle_schema_lifecycle(state, msg)
+        }
+        Message::Connections(list_msg) => state
+            .connections
+            .apply(list_msg)
+            .map_or_else(Vec::new, |name| connect_profile(state, &name)),
+        Message::Schema(tree_msg) => {
+            state.schema.apply(tree_msg);
+            Vec::new()
         }
         Message::ConfirmNo => {
             if matches!(state.overlay, Overlay::Confirm(_)) {
@@ -91,13 +97,9 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::ConfirmYes
         | Message::RunFinished(_)
         | Message::RunFailed(_)
-        | Message::SchemaLoaded(_)
-        | Message::SchemaFailed(_)
         | Message::ModeChanged { .. }
         | Message::ModeFailed(_)
-        | Message::Grid(_)
-        | Message::Connections(_)
-        | Message::Schema(_) => Vec::new(),
+        | Message::Grid(_) => Vec::new(),
     }
 }
 
@@ -214,4 +216,23 @@ fn connect_profile(state: &mut State, name: &str) -> Vec<Effect> {
     };
     state.status.clear();
     vec![Effect::Connect { profile }]
+}
+
+fn handle_schema_lifecycle(state: &mut State, msg: Message) -> Vec<Effect> {
+    match msg {
+        Message::LoadSchema if matches!(state.conn, Conn::Connected(_)) => {
+            state.schema.loading = true;
+            vec![Effect::LoadSchema]
+        }
+        Message::SchemaLoaded(tree) => {
+            state.schema.set_tree(tree);
+            Vec::new()
+        }
+        Message::SchemaFailed(err) => {
+            state.schema.loading = false;
+            state.status.set_error(err);
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
 }

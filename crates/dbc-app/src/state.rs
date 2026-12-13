@@ -6,9 +6,11 @@ use datagear::AccessMode;
 use datapack::config::ConnectionProfile;
 use datapack::guard::App;
 
+pub use crate::connections::ConnectionsState;
 use crate::editor::{EditorTabs, TabId, TabOrigin};
 use crate::input::Key;
 use crate::keymap::{Args, CommandId, Keymap};
+pub use crate::schema::SchemaState;
 
 /// Active workspace pane receiving keyboard focus.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -184,19 +186,6 @@ impl StatusLine {
     }
 }
 
-/// Connection list pane state.
-#[derive(Default, Clone, PartialEq, Debug)]
-pub struct ConnectionsState {
-    /// Configured connection profiles in display order.
-    pub profiles: Vec<ConnectionProfile>,
-    /// Index of the currently selected profile.
-    pub selected: usize,
-}
-
-/// Schema tree pane state.
-#[derive(Default, Clone, PartialEq, Eq, Debug)]
-pub struct SchemaState;
-
 /// Result grid pane state.
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
 pub struct GridState;
@@ -248,11 +237,8 @@ impl State {
             overlay: Overlay::default(),
             conn: Conn::default(),
             run: RunState::default(),
-            connections: ConnectionsState {
-                profiles,
-                selected: 0,
-            },
-            schema: SchemaState,
+            connections: ConnectionsState::new(profiles),
+            schema: SchemaState::default(),
             editor: EditorTabs::new(),
             grid: GridState,
             status: StatusLine::default(),

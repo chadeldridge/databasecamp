@@ -19,12 +19,42 @@ pub enum ModeChangeReason {
 }
 
 /// Intents routed to the connections list pane.
-#[derive(Clone, Debug)]
-pub enum ListMsg {}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ListMsg {
+    /// Move selection by a signed row delta.
+    Move(i64),
+    /// Jump to the first profile.
+    First,
+    /// Jump to the last profile.
+    Last,
+    /// Move down by half a page.
+    HalfPageDown,
+    /// Move up by half a page.
+    HalfPageUp,
+    /// Activate (connect to) the selected profile.
+    Activate,
+}
 
 /// Intents routed to the schema tree pane.
-#[derive(Clone, Debug)]
-pub enum TreeMsg {}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TreeMsg {
+    /// Move selection by a signed row delta.
+    Move(i64),
+    /// Jump to the first visible row.
+    First,
+    /// Jump to the last visible row.
+    Last,
+    /// Move down by half a page.
+    HalfPageDown,
+    /// Move up by half a page.
+    HalfPageUp,
+    /// Expand the selected schema or table node.
+    Expand,
+    /// Collapse the selected node or jump to its parent and collapse it.
+    Collapse,
+    /// Toggle expansion of the selected schema or table node.
+    Toggle,
+}
 
 /// Intents routed to the result grid pane.
 #[derive(Clone, Debug)]
