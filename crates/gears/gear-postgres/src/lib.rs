@@ -1,4 +1,21 @@
 //! DataGear PostgreSQL support for DataBaseCamp.
+//!
+//! [`PostgresDriver`] implements [`datagear::Driver`] on top of
+//! `tokio-postgres` and `rustls`.
+//!
+//! # Connection and TLS
+//!
+//! - Verifies certificates against the OS trust store via `datagear::tls`
+//!   (`rustls-platform-verifier`), using `SslMode::Require` (never `Prefer`).
+//! - Supports TLS over Unix domain sockets (passing `tls_server_name` for SNI).
+//!
+//! # Execution, Guards, Cancellation, and Introspection
+//!
+//! - Ad-hoc SQL uses the simple query protocol; parameterized scripts use the
+//!   text-format extended query protocol.
+//! - Read-only guard toggles `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`.
+//! - Cancellation opens a fresh connection with the `CancelToken`.
+//! - Schema introspection queries `pg_catalog`.
 
 mod connect;
 mod decode;

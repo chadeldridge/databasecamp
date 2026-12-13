@@ -352,3 +352,18 @@ fn ssh_invalid_passphrase_key_rejected() {
         assert!(!err.to_string().contains("bell"), "{err}");
     }
 }
+
+#[test]
+fn readme_profile_example_parses() {
+    let readme = include_str!("../../../README.md");
+    let start = readme
+        .find("```toml\n")
+        .expect("README.md should contain a fenced ```toml block")
+        + "```toml\n".len();
+    let end = readme[start..]
+        .find("\n```")
+        .expect("README.md ```toml block should be closed");
+    let toml = &readme[start..start + end];
+    let profiles = parse_profiles(toml).expect("README.md TOML example should parse");
+    assert!(!profiles.connections.is_empty());
+}

@@ -27,11 +27,13 @@
 //! `trust-library` on it, and any change to that file requires trusting it
 //! again.
 //!
-//! Sessions (Phase 2) must classify ad-hoc text with [`guard::classify_checked`]
-//! rather than calling the dialect directly, and plan its runs with
-//! [`guard::plan_adhoc`]. Saved scripts go through [`script::prepare`] and
-//! [`guard::plan_script`], and run [`script::PreparedScript::sql`] with its
-//! parameters bound.
+//! [`session::Session`] enforces the exact-text rule: ad-hoc text is classified
+//! with [`guard::classify_checked`] rather than calling the dialect directly
+//! and planned with [`guard::plan_adhoc`]; saved scripts go through
+//! [`script::prepare`] and [`guard::plan_script`] and run
+//! [`script::PreparedScript::sql`] with bound parameters. Mode switching,
+//! idle revert, short-lived approved runs, and optional [`tunnel`] SSH
+//! forwarding are managed by [`session::Session`].
 
 pub mod config;
 pub mod credential;
