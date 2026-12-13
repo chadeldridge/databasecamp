@@ -9,11 +9,11 @@
 //!   and ready-made `SqlDialect`s for PostgreSQL, MySQL and BigQuery.
 //! - [`template`]: script variables (`{{name}}`) and their conversion to bound
 //!   parameters.
-//! - [`driver`]: the [`Driver`], [`Connection`] and [`Canceller`] traits,
-//!   connection configuration, result values and schema tree types.
-//!   [`DriverError`] messages never include credentials.
+//! - [`driver`]: the [`Driver`], [`Connection`], and [`Canceller`] traits,
+//!   [`Endpoint`], [`TlsMode`], [`SchemaTree`], connection configuration, and
+//!   result values. [`DriverError`] messages never include credentials.
 //! - `tls` (feature `tls`): builds verified `rustls::ClientConfig` values
-//!   matching a [`TlsMode`].
+//!   matching a [`TlsMode`] via `driver::tls` / [`tls`].
 //!
 //! # Limits
 //!

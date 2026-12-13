@@ -8,9 +8,17 @@
 //! - Trust roots come from `webpki-roots` (Mozilla's CA root bundle via
 //!   `mysql_async`), because `mysql_async::SslOpts` does not accept a custom
 //!   `rustls::ClientConfig` or `ServerCertVerifier`.
-//! - TLS over a Unix domain socket is refused (`DriverError::Tls`) because
-//!   `mysql_async` skips TLS negotiation on Unix sockets; use
-//!   `TlsMode::Disabled` when connecting through an encrypted SSH tunnel.
+//! - TLS over a Unix domain socket or SSH tunnel is refused (`DriverError::Tls`)
+//!   without silent downgrade, because `mysql_async` skips TLS negotiation on
+//!   Unix sockets; use `TlsMode::Disabled` explicitly when relying on SSH
+//!   tunnel encryption.
+//!
+//! # Execution, Guards, Cancellation, and Introspection
+//!
+//! - Ad-hoc SQL uses `query_iter`; parameterized scripts use `exec_iter`.
+//! - Read-only guard toggles `SET SESSION TRANSACTION READ ONLY`.
+//! - Cancellation issues `KILL QUERY` on a separate connection.
+//! - Schema introspection queries `information_schema`.
 
 mod connect;
 mod error;
