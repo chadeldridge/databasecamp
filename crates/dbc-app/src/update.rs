@@ -2,16 +2,21 @@
 
 use std::time::Instant;
 
-use datagear::ExecOpts;
 use datagear::sql::{StatementSpan, split_spans};
+use datagear::{AccessMode, ExecOpts};
+use datapack::guard::App;
 
 use crate::effect::Effect;
 use crate::input::Key;
 use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolution};
-use crate::message::Message;
-use crate::state::{Conn, Focus, Overlay, OverlayKind, RunChoice, RunChoiceState, RunState, State};
+use crate::message::{Message, ModeChangeReason};
+use crate::mode::format_idle_duration;
+use crate::state::{
+    ConfirmState, Conn, Focus, Overlay, OverlayKind, RunChoice, RunChoiceState, RunState, State,
+};
 
 const ALREADY_RUNNING_MSG: &str = "a query is already running — F8 cancels";
+const SCOUT_LOCKED_MSG: &str = "DataScout is locked to VIEW";
 
 /// Applies `msg` to `state` at monotonic time `now` and returns any effects to run.
 ///
@@ -58,6 +63,9 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
             state.conn = Conn::Disconnected;
             state.run = RunState::Idle;
             state.schema.clear();
+            if matches!(state.overlay, Overlay::Confirm(_)) {
+                state.overlay = Overlay::None;
+            }
             Vec::new()
         }
         Message::Key(key) => handle_key(state, key, now),
@@ -107,7 +115,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::RequestMode(_)
         | Message::ConfirmYes
         | Message::ModeChanged { .. }
-        | Message::ModeFailed(_) => Vec::new(),
+        | Message::ModeFailed(_) => handle_mode_lifecycle(state, msg),
     }
 }
 
@@ -366,4 +374,84 @@ fn span_at_cursor(text: &str, spans: &[StatementSpan], byte: usize) -> usize {
         .iter()
         .position(|s| s.start > byte)
         .unwrap_or_else(|| spans.len().saturating_sub(1))
+}
+
+fn handle_mode_lifecycle(state: &mut State, msg: Message) -> Vec<Effect> {
+    match msg {
+        Message::RequestMode(to) => handle_request_mode(state, to),
+        Message::ConfirmYes => {
+            if !matches!(state.overlay, Overlay::Confirm(_)) {
+                return Vec::new();
+            }
+            let Overlay::Confirm(confirm) = std::mem::take(&mut state.overlay) else {
+                return Vec::new();
+            };
+            if state.app == App::Scout && confirm.to != AccessMode::View {
+                state.status.set_error(SCOUT_LOCKED_MSG);
+                return Vec::new();
+            }
+            if !matches!(state.conn, Conn::Connected(_)) {
+                state.status.set_info("not connected");
+                return Vec::new();
+            }
+            vec![Effect::SwitchMode { to: confirm.to }]
+        }
+        Message::ModeChanged { mode, reason } => {
+            if let Conn::Connected(ref mut info) = state.conn {
+                info.mode = mode;
+                if matches!(state.overlay, Overlay::Confirm(_)) {
+                    state.overlay = Overlay::None;
+                }
+                match reason {
+                    ModeChangeReason::User => {
+                        state.status.set_info(format!("Mode switched to {mode}"));
+                    }
+                    ModeChangeReason::IdleRevert => {
+                        state.status.set_info(format!(
+                            "Mode reverted to {mode} after {} idle",
+                            format_idle_duration(state.idle_revert)
+                        ));
+                    }
+                }
+            }
+            Vec::new()
+        }
+        Message::ModeFailed(err) => {
+            state.status.set_error(err);
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn handle_request_mode(state: &mut State, to: AccessMode) -> Vec<Effect> {
+    if state.app == App::Scout && to != AccessMode::View {
+        state.status.set_error(SCOUT_LOCKED_MSG);
+        return Vec::new();
+    }
+    let Conn::Connected(info) = &state.conn else {
+        state.status.set_info("not connected");
+        return Vec::new();
+    };
+    if to == info.mode {
+        state.status.set_info(format!("already in {to} mode"));
+        return Vec::new();
+    }
+    if !to.within(info.max_mode) {
+        state.status.set_error(format!(
+            "{to} exceeds this connection's {} ceiling",
+            info.max_mode
+        ));
+        return Vec::new();
+    }
+    if to.within(info.mode) {
+        vec![Effect::SwitchMode { to }]
+    } else {
+        state.overlay = Overlay::Confirm(ConfirmState {
+            to,
+            connection: info.profile.clone(),
+            environment: info.environment.clone(),
+        });
+        Vec::new()
+    }
 }

@@ -7,6 +7,7 @@ pub mod grid;
 pub mod input;
 pub mod keymap;
 pub mod message;
+pub mod mode;
 pub mod runtime;
 pub mod schema;
 pub mod state;
@@ -16,6 +17,7 @@ pub mod vim;
 
 pub use effect::Effect;
 pub use message::{Message, ModeChangeReason};
+pub use mode::{MODE_DISCLAIMER, ModeBadge, StatusView, Tone, mode_badge};
 pub use runtime::Runtime;
 pub use state::{
     ConfirmState, Conn, ConnInfo, Focus, Level, Overlay, OverlayKind, RunChoice, RunChoiceState,
