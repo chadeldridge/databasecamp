@@ -7,6 +7,8 @@ use datapack::config::ConnectionProfile;
 use datapack::guard::App;
 
 use crate::editor::{EditorTabs, TabId, TabOrigin};
+use crate::input::Key;
+use crate::keymap::{Args, CommandId, Keymap};
 
 /// Active workspace pane receiving keyboard focus.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -226,6 +228,14 @@ pub struct State {
     pub quit: bool,
     /// Optional profile name to connect automatically on [`Message::Started`](crate::Message::Started).
     pub initial_connection: Option<String>,
+    /// Active keymap used to resolve key presses.
+    pub keymap: Keymap,
+    /// Buffered key sequence awaiting completion or timeout.
+    pub pending_keys: Vec<Key>,
+    /// Monotonic timestamp when the pending key sequence started or last extended.
+    pub pending_since: Option<Instant>,
+    /// Fallback command for an ambiguous pending key sequence.
+    pub pending_fallback: Option<(CommandId, Args)>,
 }
 
 impl State {
@@ -248,6 +258,10 @@ impl State {
             status: StatusLine::default(),
             quit: false,
             initial_connection: None,
+            keymap: Keymap::defaults(),
+            pending_keys: Vec::new(),
+            pending_since: None,
+            pending_fallback: None,
         }
     }
 
