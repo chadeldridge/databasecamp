@@ -189,6 +189,7 @@ fn routing_handles_editor_grid_confirm_and_quit_precedence() {
     let km = Keymap::defaults();
 
     let mut state = State::new(vec![], App::Studio);
+    state.set_vim_mode(false);
     state.focus = F::Editor;
     assert!(send(&mut state, "f5", now).is_empty());
     assert_eq!(state.editor.current().buffer.text(), "");

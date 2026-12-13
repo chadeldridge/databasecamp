@@ -14,6 +14,7 @@ use crate::mode::format_idle_duration;
 use crate::state::{
     ConfirmState, Conn, Focus, Overlay, OverlayKind, RunChoice, RunChoiceState, RunState, State,
 };
+use crate::vim::{self, VimOutcome};
 
 const ALREADY_RUNNING_MSG: &str = "a query is already running — F8 cancels";
 const SCOUT_LOCKED_MSG: &str = "DataScout is locked to VIEW";
@@ -39,10 +40,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
                 vec![Effect::Quit]
             }
         }
-        Message::Focus(pane) => {
-            state.focus = pane;
-            Vec::new()
-        }
+        Message::Focus(pane) => focus_pane(state, pane),
         Message::Connect(name) => connect_profile(state, &name),
         Message::Disconnect => match state.conn {
             Conn::Disconnected => Vec::new(),
@@ -98,6 +96,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
             Vec::new()
         }
         Message::Tabs(tabs_msg) => {
+            leave_vim_insert(state);
             state.editor.apply(tabs_msg);
             Vec::new()
         }
@@ -116,6 +115,27 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::ConfirmYes
         | Message::ModeChanged { .. }
         | Message::ModeFailed(_) => handle_mode_lifecycle(state, msg),
+        Message::OpenPalette { .. } => Vec::new(),
+        Message::SetStatus(text) => set_status(state, text),
+    }
+}
+
+fn focus_pane(state: &mut State, pane: Focus) -> Vec<Effect> {
+    if state.focus == Focus::Editor && pane != Focus::Editor {
+        leave_vim_insert(state);
+    }
+    state.focus = pane;
+    Vec::new()
+}
+
+fn set_status(state: &mut State, text: String) -> Vec<Effect> {
+    state.status.set_info(text);
+    Vec::new()
+}
+
+fn leave_vim_insert(state: &mut State) {
+    if let Some(Message::Editor(editor_msg)) = state.vim.leave_insert() {
+        state.editor.current_mut().apply(editor_msg);
     }
 }
 
@@ -147,7 +167,7 @@ fn apply_resolution(
     let ctx = Context {
         focus: state.focus,
         overlay: state.overlay_kind(),
-        vim: None,
+        vim: state.vim_mode().then(|| state.vim.mode()),
         connected: matches!(state.conn, Conn::Connected(_)),
     };
     match state.keymap.resolve(&ctx, seq) {
@@ -181,9 +201,25 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
             effects.extend(dispatch_command(state, cmd, &args, now));
         }
     }
+    if state.overlay_kind() == OverlayKind::None
+        && state.focus == Focus::Editor
+        && state.vim_mode()
+        && let VimOutcome::Handled(msgs) = vim::handle(
+            &mut state.vim,
+            &state.editor.current().buffer,
+            key,
+            &state.vim_options,
+        )
+    {
+        for m in msgs {
+            effects.extend(update(state, m, now));
+        }
+        return effects;
+    }
     if !apply_resolution(state, &[key], key, now, &mut effects)
         && state.overlay_kind() == OverlayKind::None
         && state.focus == Focus::Editor
+        && !state.vim_mode()
         && let Some(editor_msg) = keymap::editor_key(key)
     {
         effects.extend(update(state, Message::Editor(editor_msg), now));
