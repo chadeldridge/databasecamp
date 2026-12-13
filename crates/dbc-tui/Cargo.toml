@@ -19,12 +19,21 @@ name = "dbc_tui"
 dbc-app.workspace = true
 datagear.workspace = true
 datapack.workspace = true
+gear-postgres.workspace = true
+gear-mysql.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 unicode-width.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+color-eyre.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+async-trait.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
