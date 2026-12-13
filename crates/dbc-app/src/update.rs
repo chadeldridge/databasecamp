@@ -6,6 +6,7 @@ use datagear::sql::{StatementSpan, split_spans};
 use datagear::{AccessMode, ExecOpts};
 use datapack::guard::App;
 
+use crate::editor::EditorMsg;
 use crate::effect::Effect;
 use crate::input::Key;
 use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolution};
@@ -116,7 +117,38 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::OpenPalette { .. } => Vec::new(),
         Message::SetStatus(text) => set_status(state, text),
         Message::Yank { .. } => handle_yank(state, msg),
+        Message::ReplayVimKeys(keys) => replay_vim_keys(state, keys, now),
     }
+}
+
+fn replay_vim_keys(state: &mut State, keys: Vec<Key>, now: Instant) -> Vec<Effect> {
+    if !state.vim_mode() || keys.is_empty() {
+        return Vec::new();
+    }
+    state.editor.current_mut().apply(EditorMsg::BeginUndoGroup);
+    state.vim.set_replaying(true);
+    let mut effects = Vec::new();
+    for key in keys {
+        if let VimOutcome::Handled(msgs) = vim::handle(
+            &mut state.vim,
+            &state.editor.current().buffer,
+            key,
+            &state.vim_options,
+        ) {
+            for m in msgs {
+                effects.extend(update(state, m, now));
+            }
+        }
+        if state.vim.is_idle_normal() {
+            break;
+        }
+    }
+    state.vim.set_replaying(false);
+    if !state.vim.is_idle_normal() {
+        leave_vim_insert(state);
+    }
+    state.editor.current_mut().apply(EditorMsg::EndUndoGroup);
+    effects
 }
 
 fn handle_yank(state: &mut State, msg: Message) -> Vec<Effect> {

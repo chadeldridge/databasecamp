@@ -255,19 +255,21 @@ pub(crate) fn apply_tilde(b: &Buffer, count: usize) -> Vec<Message> {
 }
 
 /// Generates messages for `r<ch>` (replace `count` graphemes on the current line with `ch`).
-pub(crate) fn apply_replace(b: &Buffer, count: usize, ch: char) -> Vec<Message> {
+///
+/// Returns `None` if fewer than `count.max(1)` graphemes remain on the line.
+pub(crate) fn apply_replace(b: &Buffer, count: usize, ch: char) -> Option<Vec<Message>> {
     let n = count.max(1);
     let cur = b.cursor();
     let (_, le) = line_bounds(b, cur);
     let mut end = cur;
     for _ in 0..n {
         if end >= le {
-            return Vec::new();
+            return None;
         }
         end = b.next_grapheme(end);
     }
     let rep: String = std::iter::repeat_n(ch, n).collect();
-    replace_and_move(b, cur..end, rep, cur + n - 1)
+    Some(replace_and_move(b, cur..end, rep, cur + n - 1))
 }
 
 /// Generates messages for `J` (join `count.max(2)` lines with one space).
