@@ -1,0 +1,245 @@
+//! Async effect runtime executing [`Effect`]s against DataPack [`Session`]s.
+
+use std::fmt;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use datagear::{AccessMode, Canceller, Dialect, ExecOpts};
+use datapack::config::ConnectionProfile;
+use datapack::guard::App;
+use datapack::session::{Session, SessionContext};
+use tokio::runtime::Handle;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+
+use crate::effect::Effect;
+use crate::message::{Message, ModeChangeReason};
+use crate::state::ConnInfo;
+
+const NOT_CONNECTED: &str = "not connected";
+
+/// Executes [`Effect`]s asynchronously on a Tokio runtime and reports results as [`Message`]s.
+///
+/// The active [`Canceller`] and [`Dialect`] are stored in separate synchronous slots so
+/// [`Effect::Cancel`] and dialect lookups never wait on the async session lock held by a
+/// running query.
+#[derive(Clone)]
+pub struct Runtime {
+    handle: Handle,
+    ctx: Arc<SessionContext>,
+    app: App,
+    session: Arc<AsyncMutex<Option<Session>>>,
+    canceller: Arc<StdMutex<Option<Arc<dyn Canceller>>>>,
+    dialect: Arc<StdMutex<Option<Arc<dyn Dialect>>>>,
+}
+
+impl fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let dialect_id = self.dialect().map(|d| d.id());
+        let has_canceller = read_slot(&self.canceller).is_some();
+        f.debug_struct("Runtime")
+            .field("app", &self.app)
+            .field("ctx", &self.ctx)
+            .field("has_canceller", &has_canceller)
+            .field("dialect", &dialect_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Runtime {
+    /// Creates a new effect runtime bound to `handle`, `ctx`, and `app`.
+    #[must_use]
+    pub fn new(handle: Handle, ctx: SessionContext, app: App) -> Self {
+        Self {
+            handle,
+            ctx: Arc::new(ctx),
+            app,
+            session: Arc::new(AsyncMutex::new(None)),
+            canceller: Arc::new(StdMutex::new(None)),
+            dialect: Arc::new(StdMutex::new(None)),
+        }
+    }
+
+    /// Returns the SQL dialect of the active session, if connected.
+    #[must_use]
+    pub fn dialect(&self) -> Option<Arc<dyn Dialect>> {
+        read_slot(&self.dialect)
+    }
+
+    /// Spawns asynchronous execution of `effect` without blocking the caller.
+    ///
+    /// Result messages, if any, are sent to `tx`. Send errors are ignored if the
+    /// receiver has already been dropped during shutdown.
+    pub fn spawn(&self, effect: Effect, tx: mpsc::UnboundedSender<Message>) {
+        let rt = self.clone();
+        self.handle.spawn(async move {
+            rt.execute(effect, tx).await;
+        });
+    }
+
+    async fn execute(&self, effect: Effect, tx: mpsc::UnboundedSender<Message>) {
+        match effect {
+            Effect::Connect { profile } => self.connect(profile, &tx).await,
+            Effect::Disconnect => {
+                self.close_session("disconnect").await;
+                let _ = tx.send(Message::Disconnected);
+            }
+            Effect::RunAdhoc { text, opts } => self.run_adhoc(&text, opts, &tx).await,
+            Effect::Cancel => self.cancel().await,
+            Effect::SwitchMode { to } => self.switch_mode(to, &tx).await,
+            Effect::SetIdleRevert(duration) => self.set_idle_revert(duration).await,
+            Effect::LoadSchema => self.load_schema(&tx).await,
+            Effect::Tick => self.tick(&tx).await,
+            Effect::Quit => self.close_session("quit").await,
+        }
+    }
+
+    async fn connect(&self, profile: ConnectionProfile, tx: &mpsc::UnboundedSender<Message>) {
+        let mut guard = self.session.lock().await;
+        set_slot(&self.canceller, None);
+        set_slot(&self.dialect, None);
+        if let Some(prev) = guard.take()
+            && let Err(err) = prev.close().await
+        {
+            tracing::warn!(error = %err, "failed to close previous session before reconnect");
+        }
+
+        match Session::open(&self.ctx, profile, self.app, Instant::now()).await {
+            Ok(opened) => {
+                set_slot(&self.canceller, Some(opened.canceller()));
+                set_slot(&self.dialect, Some(opened.dialect()));
+                let info = ConnInfo {
+                    profile: opened.profile().name.clone(),
+                    driver: opened.profile().driver.clone(),
+                    environment: opened.profile().environment.clone(),
+                    mode: opened.mode(),
+                    max_mode: opened.profile().max_mode,
+                };
+                *guard = Some(opened);
+                drop(guard);
+                let _ = tx.send(Message::Connected(info));
+            }
+            Err(err) => {
+                drop(guard);
+                let _ = tx.send(Message::ConnectFailed(err.to_string()));
+            }
+        }
+    }
+
+    async fn close_session(&self, reason: &'static str) {
+        let prev = {
+            let mut guard = self.session.lock().await;
+            set_slot(&self.canceller, None);
+            set_slot(&self.dialect, None);
+            guard.take()
+        };
+        if let Some(prev) = prev
+            && let Err(err) = prev.close().await
+        {
+            tracing::warn!(error = %err, reason, "failed to close session");
+        }
+    }
+
+    async fn run_adhoc(&self, text: &str, opts: ExecOpts, tx: &mpsc::UnboundedSender<Message>) {
+        let mut guard = self.session.lock().await;
+        let Some(active) = guard.as_mut() else {
+            drop(guard);
+            let _ = tx.send(Message::RunFailed(NOT_CONNECTED.to_owned()));
+            return;
+        };
+
+        let before = active.mode();
+        let res = active.run_adhoc(text, opts, Instant::now()).await;
+        let after = active.mode();
+        drop(guard);
+
+        if after != before {
+            let _ = tx.send(Message::ModeChanged {
+                mode: after,
+                reason: ModeChangeReason::IdleRevert,
+            });
+        }
+        let msg = match res {
+            Ok(outcome) => Message::RunFinished(outcome),
+            Err(err) => Message::RunFailed(err.to_string()),
+        };
+        let _ = tx.send(msg);
+    }
+
+    async fn cancel(&self) {
+        if let Some(handle) = read_slot(&self.canceller)
+            && let Err(err) = handle.cancel().await
+        {
+            tracing::warn!(error = %err, "query cancel request failed");
+        }
+    }
+
+    async fn switch_mode(&self, to: AccessMode, tx: &mpsc::UnboundedSender<Message>) {
+        let mut guard = self.session.lock().await;
+        let Some(active) = guard.as_mut() else {
+            drop(guard);
+            let _ = tx.send(Message::ModeFailed(NOT_CONNECTED.to_owned()));
+            return;
+        };
+
+        let msg = match active.switch_mode(to, Instant::now()).await {
+            Ok(()) => Message::ModeChanged {
+                mode: active.mode(),
+                reason: ModeChangeReason::User,
+            },
+            Err(err) => Message::ModeFailed(err.to_string()),
+        };
+        drop(guard);
+        let _ = tx.send(msg);
+    }
+
+    async fn set_idle_revert(&self, duration: Duration) {
+        let mut guard = self.session.lock().await;
+        if let Some(active) = guard.as_mut() {
+            active.set_idle_revert(duration);
+        }
+    }
+
+    async fn load_schema(&self, tx: &mpsc::UnboundedSender<Message>) {
+        let mut guard = self.session.lock().await;
+        let Some(active) = guard.as_mut() else {
+            drop(guard);
+            let _ = tx.send(Message::SchemaFailed(NOT_CONNECTED.to_owned()));
+            return;
+        };
+
+        let msg = match active.introspect().await {
+            Ok(tree) => Message::SchemaLoaded(tree),
+            Err(err) => Message::SchemaFailed(err.to_string()),
+        };
+        drop(guard);
+        let _ = tx.send(msg);
+    }
+
+    async fn tick(&self, tx: &mpsc::UnboundedSender<Message>) {
+        let mut guard = self.session.lock().await;
+        let Some(active) = guard.as_mut() else {
+            return;
+        };
+
+        let msg = match active.tick(Instant::now()).await {
+            Ok(Some(mode)) => Some(Message::ModeChanged {
+                mode,
+                reason: ModeChangeReason::IdleRevert,
+            }),
+            Ok(None) => None,
+            Err(err) => Some(Message::ModeFailed(err.to_string())),
+        };
+        drop(guard);
+        if let Some(msg) = msg {
+            let _ = tx.send(msg);
+        }
+    }
+}
+
+fn read_slot<T: Clone>(slot: &StdMutex<Option<T>>) -> Option<T> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn set_slot<T>(slot: &StdMutex<Option<T>>, value: Option<T>) {
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = value;
+}
