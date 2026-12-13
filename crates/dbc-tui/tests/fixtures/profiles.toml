@@ -1,0 +1,21 @@
+[[connection]]
+name = "dev"
+driver = "postgres"
+host = "localhost"
+port = 5432
+database = "app"
+user = "reader"
+environment = "dev"
+max_mode = "admin"
+credential = { kind = "none" }
+
+[[connection]]
+name = "prod"
+driver = "postgres"
+host = "localhost"
+port = 5432
+database = "app"
+user = "reader"
+environment = "prod"
+max_mode = "admin"
+credential = { kind = "none" }
