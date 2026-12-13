@@ -1,5 +1,11 @@
 //! SQL editor buffer, state, and tab management.
 
+mod buffer;
+mod cursor;
+
+pub use buffer::{Buffer, Selection, SelectionKind};
+pub use cursor::Cursor;
+
 /// Open editor tabs and tab navigation state.
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
 pub struct EditorTabs;
