@@ -8,14 +8,16 @@ use crate::editor::cursor::{
     self, Cursor, char_at_display_col, display_col, line_len_without_break,
     line_text_without_break, next_grapheme, next_word_start, prev_grapheme, prev_word_start,
 };
+use crate::editor::history::History;
 use crate::editor::selection::Selection;
 
-/// Rope-backed text document holding cursor and selection state.
+/// Rope-backed text document holding cursor, selection, and undo history state.
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
 pub struct Buffer {
     rope: Rope,
     cursor: Cursor,
     selection: Option<Selection>,
+    history: History,
 }
 
 impl Buffer {
@@ -32,6 +34,7 @@ impl Buffer {
             rope: Rope::from_str(s),
             cursor: Cursor::default(),
             selection: None,
+            history: History::default(),
         }
     }
 
@@ -217,5 +220,9 @@ impl Buffer {
             self.rope.insert(start, text);
         }
         start + text.chars().count()
+    }
+
+    pub(crate) const fn history_mut(&mut self) -> &mut History {
+        &mut self.history
     }
 }

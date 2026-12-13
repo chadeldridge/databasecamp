@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::editor::buffer::Buffer;
+use crate::editor::history::{GroupHint, UndoRecord};
 use crate::editor::selection::{Selection, SelectionKind};
 
 const TAB_SPACES: &str = "    ";
@@ -17,11 +20,107 @@ pub struct Edit {
 }
 
 impl Buffer {
-    /// Applies `edit` to the buffer, moves the cursor to the end of `edit.text`, and clears selection.
+    /// Applies `edit` with [`GroupHint::Other`], moves cursor to end of `edit.text`, and clears selection.
     pub fn apply(&mut self, edit: &Edit) {
-        let new_cursor = self.replace_raw(edit.range.clone(), &edit.text);
+        self.apply_with_hint(edit, GroupHint::Other);
+    }
+
+    /// Applies `edit`, records it in undo history using `hint`, moves cursor, and clears selection.
+    pub fn apply_with_hint(&mut self, edit: &Edit, hint: GroupHint) {
+        let len = self.len_chars();
+        let start = edit.range.start.min(len);
+        let end = edit.range.end.min(len).max(start);
+        let removed = self.slice(start..end);
+        let cursor_before = self.cursor();
+        let new_cursor = self.replace_raw(start..end, &edit.text);
         self.set_cursor(new_cursor, None);
+        let cursor_after = self.cursor();
         self.set_selection(None);
+        self.history_mut().record(
+            UndoRecord {
+                at: start,
+                removed,
+                inserted: edit.text.clone(),
+                cursor_before,
+                cursor_after,
+            },
+            hint,
+        );
+    }
+
+    /// Starts (or nests) an explicit undo group.
+    pub fn begin_undo_group(&mut self) {
+        self.history_mut().begin_group();
+    }
+
+    /// Ends an explicit undo group; the outermost end closes the group.
+    pub fn end_undo_group(&mut self) {
+        self.history_mut().end_group();
+    }
+
+    /// Closes any open implicit typing undo group.
+    pub fn break_group(&mut self) {
+        self.history_mut().break_group();
+    }
+
+    /// Undoes up to `n` history groups, returning `true` if at least one group was undone.
+    pub fn undo(&mut self, n: usize) -> bool {
+        let mut undone = false;
+        for _ in 0..n {
+            let Some(group) = self.history_mut().pop_undo() else {
+                break;
+            };
+            for rec in group.iter().rev() {
+                let end = rec.at + rec.inserted.chars().count();
+                let _ = self.replace_raw(rec.at..end, &rec.removed);
+                self.set_cursor(rec.cursor_before, None);
+            }
+            self.set_selection(None);
+            self.history_mut().push_redo(group);
+            undone = true;
+        }
+        undone
+    }
+
+    /// Redoes up to `n` history groups, returning `true` if at least one group was redone.
+    pub fn redo(&mut self, n: usize) -> bool {
+        let mut redone = false;
+        for _ in 0..n {
+            let Some(group) = self.history_mut().pop_redo() else {
+                break;
+            };
+            for rec in &group {
+                let end = rec.at + rec.removed.chars().count();
+                let _ = self.replace_raw(rec.at..end, &rec.inserted);
+                self.set_cursor(rec.cursor_after, None);
+            }
+            self.set_selection(None);
+            self.history_mut().push_undo_group(group);
+            redone = true;
+        }
+        redone
+    }
+
+    /// Replaces logical line range `lines` with `new` as a single undoable [`Edit`].
+    pub fn replace_lines(&mut self, lines: Range<usize>, new: &[String]) {
+        let total = self.line_count();
+        let start_line = lines.start.min(total);
+        let end_line = lines.end.min(total).max(start_line);
+        let start = self.line_to_char(start_line);
+        let end = if end_line < total {
+            self.line_to_char(end_line)
+        } else {
+            self.len_chars()
+        };
+        let mut text = new.join("\n");
+        let had_trailing_nl = end > start && self.char_at(end - 1) == Some('\n');
+        if !new.is_empty() && had_trailing_nl {
+            text.push('\n');
+        }
+        self.apply(&Edit {
+            range: start..end,
+            text,
+        });
     }
 }
 
@@ -107,13 +206,14 @@ impl EditorState {
     /// Applies an [`EditorMsg`] to this editor state.
     pub fn apply(&mut self, msg: EditorMsg) {
         match msg {
-            EditorMsg::Insert(text) => self.replace_selection_or_insert(text),
+            EditorMsg::Insert(text) => self.insert_text(text),
             EditorMsg::Newline => self.replace_selection_or_insert("\n".to_string()),
             EditorMsg::Tab => self.replace_selection_or_insert(TAB_SPACES.to_string()),
             EditorMsg::Backspace => self.delete_grapheme(true),
             EditorMsg::Delete => self.delete_grapheme(false),
             EditorMsg::Move { motion, extend } => self.move_cursor(motion, extend),
             EditorMsg::SelectAll => {
+                self.buffer.break_group();
                 let end = self.buffer.len_chars();
                 self.buffer.set_cursor(end, None);
                 self.buffer.set_selection(Some(Selection {
@@ -144,14 +244,42 @@ impl EditorState {
             EditorMsg::MoveTo {
                 cursor,
                 desired_col,
-            } => self.buffer.set_cursor(cursor, desired_col),
+            } => {
+                self.buffer.break_group();
+                self.buffer.set_cursor(cursor, desired_col);
+            }
             EditorMsg::Edit(edit) => self.buffer.apply(&edit),
             EditorMsg::SetSelection(sel) => self.buffer.set_selection(sel),
-            EditorMsg::Undo(_)
-            | EditorMsg::Redo(_)
-            | EditorMsg::BeginUndoGroup
-            | EditorMsg::EndUndoGroup => {}
+            EditorMsg::Undo(n) => {
+                let _ = self.buffer.undo(n);
+            }
+            EditorMsg::Redo(n) => {
+                let _ = self.buffer.redo(n);
+            }
+            EditorMsg::BeginUndoGroup => self.buffer.begin_undo_group(),
+            EditorMsg::EndUndoGroup => self.buffer.end_undo_group(),
         }
+    }
+
+    fn insert_text(&mut self, text: String) {
+        if let Some(range) = self.non_empty_selection_range() {
+            self.buffer
+                .apply_with_hint(&Edit { range, text }, GroupHint::Other);
+            return;
+        }
+        let hint = if is_single_non_ws_grapheme(&text) {
+            GroupHint::Typing
+        } else {
+            GroupHint::Other
+        };
+        let cur = self.buffer.cursor();
+        self.buffer.apply_with_hint(
+            &Edit {
+                range: cur..cur,
+                text,
+            },
+            hint,
+        );
     }
 
     fn non_empty_selection_range(&self) -> Option<Range<usize>> {
@@ -192,6 +320,7 @@ impl EditorState {
     }
 
     fn move_cursor(&mut self, motion: Motion, extend: bool) {
+        self.buffer.break_group();
         let cur = self.buffer.cursor();
         let anchor = self.buffer.selection().map_or(cur, |s| s.anchor);
         let (target, goal_col) = match motion {
@@ -245,5 +374,13 @@ impl EditorState {
             self.buffer.char_at_display_col(target_line, goal)
         };
         (target, Some(goal))
+    }
+}
+
+fn is_single_non_ws_grapheme(text: &str) -> bool {
+    let mut graphemes = text.graphemes(true);
+    match (graphemes.next(), graphemes.next()) {
+        (Some(g), None) => !g.chars().all(char::is_whitespace),
+        _ => false,
     }
 }
