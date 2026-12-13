@@ -17,7 +17,20 @@ name = "dbc"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
+color-eyre.workspace = true
+datapack.workspace = true
+dbc-app.workspace = true
 dbc-tui.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+async-trait.workspace = true
+datagear.workspace = true
+predicates.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
