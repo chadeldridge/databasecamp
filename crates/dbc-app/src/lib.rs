@@ -6,6 +6,7 @@ pub mod input;
 pub mod message;
 pub mod runtime;
 pub mod state;
+pub mod theme;
 pub mod update;
 
 pub use effect::Effect;
