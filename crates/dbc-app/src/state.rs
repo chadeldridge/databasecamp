@@ -1,16 +1,17 @@
 //! Headless application state shared by all DataBaseCamp front ends.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use datagear::AccessMode;
 use datapack::config::ConnectionProfile;
-use datapack::guard::App;
+use datapack::guard::{App, DEFAULT_IDLE_REVERT};
 
 pub use crate::connections::ConnectionsState;
 use crate::editor::{EditorTabs, TabId, TabOrigin};
 pub use crate::grid::GridState;
 use crate::input::Key;
 use crate::keymap::{Args, CommandId, Keymap};
+use crate::mode::{StatusView, confirm_prompt, mode_badge};
 pub use crate::schema::SchemaState;
 
 /// Active workspace pane receiving keyboard focus.
@@ -60,6 +61,14 @@ pub struct ConfirmState {
     pub connection: String,
     /// Optional environment label (for example `prod`).
     pub environment: Option<String>,
+}
+
+impl ConfirmState {
+    /// Formats the confirmation prompt text for escalating from `from` to `self.to`.
+    #[must_use]
+    pub fn prompt_text(&self, from: AccessMode) -> String {
+        confirm_prompt(self, from)
+    }
 }
 
 /// State for choosing between running a single statement or a full sequence.
@@ -214,6 +223,8 @@ pub struct State {
     pub quit: bool,
     /// Optional profile name to connect automatically on [`Message::Started`](crate::Message::Started).
     pub initial_connection: Option<String>,
+    /// Duration of inactivity after which raised modes revert to the default mode.
+    pub idle_revert: Duration,
     /// Active keymap used to resolve key presses.
     pub keymap: Keymap,
     /// Buffered key sequence awaiting completion or timeout.
@@ -241,6 +252,7 @@ impl State {
             status: StatusLine::default(),
             quit: false,
             initial_connection: None,
+            idle_revert: DEFAULT_IDLE_REVERT,
             keymap: Keymap::defaults(),
             pending_keys: Vec::new(),
             pending_since: None,
@@ -262,5 +274,31 @@ impl State {
     #[allow(clippy::needless_pass_by_value)]
     pub fn open_tab(&mut self, title: String, text: String, origin: TabOrigin) -> TabId {
         self.editor.open_tab(title, &text, origin)
+    }
+
+    /// Projects the status-line fields at monotonic timestamp `now`.
+    #[must_use]
+    pub fn status_view(&self, now: Instant) -> StatusView {
+        let (mode, connection, environment) = match &self.conn {
+            Conn::Disconnected => (None, None, None),
+            Conn::Connecting { profile } => (None, Some(profile.clone()), None),
+            Conn::Connected(info) => (
+                Some(mode_badge(info.mode)),
+                Some(info.profile.clone()),
+                info.environment.clone(),
+            ),
+        };
+        let running = match self.run {
+            RunState::Idle => None,
+            RunState::Running { started } => Some(now.saturating_duration_since(started)),
+        };
+        StatusView {
+            mode,
+            vim: None,
+            connection,
+            environment,
+            running,
+            message: self.status.message.clone(),
+        }
     }
 }
