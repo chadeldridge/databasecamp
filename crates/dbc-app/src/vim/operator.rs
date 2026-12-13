@@ -8,7 +8,7 @@ use crate::editor::{Buffer, EditorMsg};
 use crate::message::Message;
 use crate::vim::motion::{self, Motion, MotionKind, Target};
 use crate::vim::registers::{Register, RegisterKind};
-use crate::vim::{edit, move_to};
+use crate::vim::{TAB_SPACES, edit, move_to};
 
 /// Vim operator applied to a motion range, text object, or visual selection.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -128,7 +128,11 @@ pub(crate) fn apply_op(op: Operator, r: &OpRange, b: &Buffer, reg: char) -> (Vec
             }
             (msgs, false)
         }
-        _ => (Vec::new(), false),
+        Operator::Yank => (Vec::new(), false),
+        Operator::Indent => (apply_shift(r, b, true), false),
+        Operator::Dedent => (apply_shift(r, b, false), false),
+        Operator::Upper => (apply_case(r, b, true), false),
+        Operator::Lower => (apply_case(r, b, false), false),
     }
 }
 
@@ -234,6 +238,171 @@ pub(crate) fn apply_put(b: &Buffer, reg: &Register, count: usize, before: bool) 
         move_to(cursor),
         Message::Editor(EditorMsg::EndUndoGroup),
     ]
+}
+
+/// Generates messages for `~` (toggle case of `count` graphemes on the current line).
+pub(crate) fn apply_tilde(b: &Buffer, count: usize) -> Vec<Message> {
+    let cur = b.cursor();
+    let line = b.char_to_line(cur);
+    let (_, le) = line_bounds(b, cur);
+    let end = step(b, cur, le, count, true);
+    if end == cur {
+        return Vec::new();
+    }
+    let toggled: String = b.slice(cur..end).chars().map(toggle_char_case).collect();
+    let cursor = end.min(motion::last_grapheme(b, line));
+    replace_and_move(b, cur..end, toggled, cursor)
+}
+
+/// Generates messages for `r<ch>` (replace `count` graphemes on the current line with `ch`).
+pub(crate) fn apply_replace(b: &Buffer, count: usize, ch: char) -> Vec<Message> {
+    let n = count.max(1);
+    let cur = b.cursor();
+    let (_, le) = line_bounds(b, cur);
+    let mut end = cur;
+    for _ in 0..n {
+        if end >= le {
+            return Vec::new();
+        }
+        end = b.next_grapheme(end);
+    }
+    let rep: String = std::iter::repeat_n(ch, n).collect();
+    replace_and_move(b, cur..end, rep, cur + n - 1)
+}
+
+/// Generates messages for `J` (join `count.max(2)` lines with one space).
+pub(crate) fn apply_join(b: &Buffer, count: usize) -> Vec<Message> {
+    let start_line = b.char_to_line(b.cursor());
+    let max_line = b.line_count().saturating_sub(1);
+    if start_line >= max_line {
+        return Vec::new();
+    }
+    let end_line = start_line.saturating_add(count.max(2) - 1).min(max_line);
+    let start = b.line_to_char(start_line);
+    let end = b.line_to_char(end_line) + b.line_len(end_line);
+    let mut acc = b.line_text(start_line);
+    let mut join_col = 0;
+    for line in (start_line + 1)..=end_line {
+        let next = b.line_text(line);
+        let trimmed = next.trim_start_matches([' ', '\t']);
+        join_col = acc.chars().count();
+        let need_space = !acc.is_empty()
+            && !trimmed.is_empty()
+            && !acc.ends_with([' ', '\t'])
+            && !trimmed.starts_with(')');
+        if need_space {
+            acc.push(' ');
+        }
+        acc.push_str(trimmed);
+    }
+    let cursor = start + join_col.min(last_grapheme_offset(&acc));
+    vec![
+        Message::Editor(EditorMsg::BeginUndoGroup),
+        edit(start..end, acc),
+        move_to(cursor),
+        Message::Editor(EditorMsg::EndUndoGroup),
+    ]
+}
+
+fn apply_shift(r: &OpRange, b: &Buffer, indent: bool) -> Vec<Message> {
+    if r.range.is_empty() && r.kind != RegisterKind::Linewise {
+        return Vec::new();
+    }
+    let sl = b.char_to_line(r.range.start);
+    let el = if r.range.is_empty() {
+        sl
+    } else {
+        b.char_to_line(r.range.end.saturating_sub(1))
+    };
+    let start = b.line_to_char(sl);
+    let end = b.line_to_char(el) + b.line_len(el);
+    let lines: Vec<String> = (sl..=el)
+        .map(|l| {
+            let text = b.line_text(l);
+            if indent {
+                if text.is_empty() {
+                    text
+                } else {
+                    format!("{TAB_SPACES}{text}")
+                }
+            } else {
+                dedent_line(&text).to_owned()
+            }
+        })
+        .collect();
+    let cursor = start + first_non_blank_in_str(lines.first().map_or("", String::as_str));
+    replace_and_move(b, start..end, lines.join("\n"), cursor)
+}
+
+fn apply_case(r: &OpRange, b: &Buffer, upper: bool) -> Vec<Message> {
+    if r.range.is_empty() {
+        return Vec::new();
+    }
+    let src = b.slice(r.range.clone());
+    let dst = if upper {
+        src.to_uppercase()
+    } else {
+        src.to_lowercase()
+    };
+    replace_and_move(b, r.range.clone(), dst, r.range.start)
+}
+
+fn replace_and_move(
+    b: &Buffer,
+    range: Range<usize>,
+    new_text: String,
+    cursor: usize,
+) -> Vec<Message> {
+    if b.slice(range.clone()) == new_text {
+        return if cursor == b.cursor() {
+            Vec::new()
+        } else {
+            vec![move_to(cursor)]
+        };
+    }
+    vec![
+        Message::Editor(EditorMsg::BeginUndoGroup),
+        edit(range, new_text),
+        move_to(cursor),
+        Message::Editor(EditorMsg::EndUndoGroup),
+    ]
+}
+
+fn dedent_line(line: &str) -> &str {
+    if let Some(rest) = line.strip_prefix('\t') {
+        return rest;
+    }
+    let spaces = line.bytes().take(4).take_while(|&b| b == b' ').count();
+    &line[spaces..]
+}
+
+fn toggle_char_case(c: char) -> char {
+    if c.is_lowercase() {
+        single_char(c.to_uppercase()).unwrap_or(c)
+    } else if c.is_uppercase() {
+        single_char(c.to_lowercase()).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
+fn single_char(mut iter: impl Iterator<Item = char>) -> Option<char> {
+    let first = iter.next()?;
+    iter.next().is_none().then_some(first)
+}
+
+fn last_grapheme_offset(s: &str) -> usize {
+    let last = s
+        .graphemes(true)
+        .next_back()
+        .map_or(0, |g| g.chars().count());
+    s.chars().count().saturating_sub(last)
+}
+
+fn first_non_blank_in_str(s: &str) -> usize {
+    s.chars()
+        .position(|c| !matches!(c, ' ' | '\t'))
+        .unwrap_or_else(|| last_grapheme_offset(s))
 }
 
 fn line_bounds(b: &Buffer, pos: usize) -> (usize, usize) {

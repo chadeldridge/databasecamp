@@ -15,7 +15,7 @@ use crate::editor::{Buffer, Edit, EditorMsg};
 use crate::input::{Key, KeyCode};
 use crate::message::Message;
 
-const TAB_SPACES: &str = "    ";
+pub(crate) const TAB_SPACES: &str = "    ";
 
 /// Active Vim mode when modal editing is enabled.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -57,6 +57,7 @@ enum PendingPrefix {
     None,
     G,
     Find(FindKind),
+    Replace,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,34 +190,16 @@ const fn is_global_chord(key: Key) -> bool {
 fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
     if key.mods.ctrl {
         let count = vim.count.take().unwrap_or(1).max(1);
-        let in_op = vim.pending_op.is_some();
+        let busy = vim.pending_op.is_some() || vim.prefix != PendingPrefix::None;
         let _ = cancel_op(vim);
-        return if !in_op && key.code == KeyCode::Char('r') {
+        return if !busy && key.code == KeyCode::Char('r') {
             vec![Message::Editor(EditorMsg::Redo(count))]
         } else {
             Vec::new()
         };
     }
-    match vim.prefix {
-        PendingPrefix::G => {
-            vim.prefix = PendingPrefix::None;
-            return if key.code == KeyCode::Char('g') {
-                finish_motion(vim, buf, Motion::FileStart)
-            } else {
-                cancel_op(vim)
-            };
-        }
-        PendingPrefix::Find(kind) => {
-            vim.prefix = PendingPrefix::None;
-            return match key.code {
-                KeyCode::Char(ch) if !ch.is_control() => {
-                    vim.last_find = Some((kind, ch));
-                    finish_find(vim, buf, kind, ch, false)
-                }
-                _ => cancel_op(vim),
-            };
-        }
-        PendingPrefix::None => {}
+    if vim.prefix != PendingPrefix::None {
+        return handle_pending_prefix(vim, buf, key.code);
     }
     match key.code {
         KeyCode::Char(d @ '1'..='9') => {
@@ -247,7 +230,9 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
         KeyCode::Esc => return cancel_op(vim),
         _ => {}
     }
-    if let Some(op) = operator_for_key(key.code) {
+    if let Some(op) =
+        operator_for_key(key.code).or_else(|| doubled_case_op(vim.pending_op, key.code))
+    {
         return handle_op_key(vim, buf, op);
     }
     match key.code {
@@ -271,6 +256,33 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
                 handle_normal_mode_entry(vim, buf, code)
             }
         }
+    }
+}
+
+fn handle_pending_prefix(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec<Message> {
+    let prefix = std::mem::replace(&mut vim.prefix, PendingPrefix::None);
+    match prefix {
+        PendingPrefix::G => match code {
+            KeyCode::Char('g') => finish_motion(vim, buf, Motion::FileStart),
+            KeyCode::Char('U') => handle_op_key(vim, buf, Operator::Upper),
+            KeyCode::Char('u') => handle_op_key(vim, buf, Operator::Lower),
+            _ => cancel_op(vim),
+        },
+        PendingPrefix::Find(kind) => match code {
+            KeyCode::Char(ch) if !ch.is_control() => {
+                vim.last_find = Some((kind, ch));
+                finish_find(vim, buf, kind, ch, false)
+            }
+            _ => cancel_op(vim),
+        },
+        PendingPrefix::Replace => {
+            let count = vim.count.take().unwrap_or(0);
+            match code {
+                KeyCode::Char(ch) if !ch.is_control() => operator::apply_replace(buf, count, ch),
+                _ => Vec::new(),
+            }
+        }
+        PendingPrefix::None => Vec::new(),
     }
 }
 
@@ -308,6 +320,28 @@ const fn operator_for_key(code: KeyCode) -> Option<Operator> {
         KeyCode::Char('d') => Some(Operator::Delete),
         KeyCode::Char('c') => Some(Operator::Change),
         KeyCode::Char('y') => Some(Operator::Yank),
+        KeyCode::Char('>') => Some(Operator::Indent),
+        KeyCode::Char('<') => Some(Operator::Dedent),
+        _ => None,
+    }
+}
+
+const fn doubled_case_op(pending: Option<PendingOp>, code: KeyCode) -> Option<Operator> {
+    match (pending, code) {
+        (
+            Some(PendingOp {
+                op: Operator::Upper,
+                ..
+            }),
+            KeyCode::Char('U'),
+        ) => Some(Operator::Upper),
+        (
+            Some(PendingOp {
+                op: Operator::Lower,
+                ..
+            }),
+            KeyCode::Char('u'),
+        ) => Some(Operator::Lower),
         _ => None,
     }
 }
@@ -366,6 +400,10 @@ fn finish_op(vim: &mut VimState, op: Operator, r: Option<OpRange>, buf: &Buffer)
 }
 
 fn handle_normal_mode_entry(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec<Message> {
+    if code == KeyCode::Char('r') {
+        vim.prefix = PendingPrefix::Replace;
+        return Vec::new();
+    }
     let count = vim.count.take().unwrap_or(0);
     let cur = buf.cursor();
     let line = buf.char_to_line(cur);
@@ -374,6 +412,8 @@ fn handle_normal_mode_entry(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> 
     let begin = Message::Editor(EditorMsg::BeginUndoGroup);
     match code {
         KeyCode::Char('x' | 'X') => operator::apply_x(buf, count, code == KeyCode::Char('x'), '"'),
+        KeyCode::Char('~') => operator::apply_tilde(buf, count),
+        KeyCode::Char('J') => operator::apply_join(buf, count),
         KeyCode::Char('p' | 'P') => vim.registers.get('"').map_or_else(Vec::new, |r| {
             operator::apply_put(buf, r, count, code == KeyCode::Char('P'))
         }),
