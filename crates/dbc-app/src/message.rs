@@ -140,4 +140,11 @@ pub enum Message {
     Connections(ListMsg),
     /// Intent routed to the schema tree.
     Schema(TreeMsg),
+    /// Open the command palette, optionally prefilled with text (for example `":"`).
+    OpenPalette {
+        /// Initial text placed in the palette input.
+        prefill: String,
+    },
+    /// Display an informational message in the status line.
+    SetStatus(String),
 }

@@ -13,6 +13,7 @@ use crate::input::Key;
 use crate::keymap::{Args, CommandId, Keymap};
 use crate::mode::{StatusView, confirm_prompt, mode_badge};
 pub use crate::schema::SchemaState;
+use crate::vim::{VimOptions, VimState};
 
 /// Active workspace pane receiving keyboard focus.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -233,6 +234,11 @@ pub struct State {
     pub pending_since: Option<Instant>,
     /// Fallback command for an ambiguous pending key sequence.
     pub pending_fallback: Option<(CommandId, Args)>,
+    vim_mode: bool,
+    /// Pure Vim modal editing state machine.
+    pub vim: VimState,
+    /// User-configurable Vim behaviour options.
+    pub vim_options: VimOptions,
 }
 
 impl State {
@@ -257,6 +263,36 @@ impl State {
             pending_keys: Vec::new(),
             pending_since: None,
             pending_fallback: None,
+            vim_mode: true,
+            vim: VimState::new(),
+            vim_options: VimOptions::default(),
+        }
+    }
+
+    /// Enables or disables modal Vim editing.
+    ///
+    /// When disabling Vim mode while in Insert or Replace mode, closes the open undo group
+    /// and resets Vim to Normal mode.
+    pub fn set_vim_mode(&mut self, on: bool) {
+        if !on && let Some(crate::message::Message::Editor(editor_msg)) = self.vim.leave_insert() {
+            self.editor.current_mut().apply(editor_msg);
+        }
+        self.vim_mode = on;
+    }
+
+    /// Returns `true` when modal Vim editing is enabled.
+    #[must_use]
+    pub const fn vim_mode(&self) -> bool {
+        self.vim_mode
+    }
+
+    /// Returns the active Vim mode label when Vim mode is enabled, or `None` when disabled.
+    #[must_use]
+    pub const fn vim_label(&self) -> Option<&'static str> {
+        if self.vim_mode {
+            Some(self.vim.mode_label())
+        } else {
+            None
         }
     }
 

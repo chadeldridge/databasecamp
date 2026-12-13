@@ -1,0 +1,58 @@
+[[case]]
+name = "i then Esc moves cursor left"
+before = "ab‸c"
+keys = "iX<Esc>"
+after = "ab‸Xc"
+mode = "normal"
+nvim = "0.11"
+
+[[case]]
+name = "a appends after cursor"
+before = "ab‸c"
+keys = "aX<Esc>"
+after = "abc‸X"
+mode = "normal"
+nvim = "0.11"
+
+[[case]]
+name = "A appends at end of line"
+before = "‸abc\ndef"
+keys = "AX<Esc>"
+after = "abc‸X\ndef"
+nvim = "0.11"
+
+[[case]]
+name = "I inserts before first non-blank"
+before = "  ab‸c"
+keys = "IX<Esc>"
+after = "  ‸Xabc"
+nvim = "0.11"
+
+[[case]]
+name = "o opens line below"
+before = "‸abc\ndef"
+keys = "oX<Esc>"
+after = "abc\n‸X\ndef"
+nvim = "0.11"
+
+[[case]]
+name = "O opens line above"
+before = "abc\n‸def"
+keys = "OX<Esc>"
+after = "abc\n‸X\ndef"
+nvim = "0.11"
+
+[[case]]
+name = "Esc at column 0 stays"
+before = "‸abc"
+keys = "i<Esc>"
+after = "‸abc"
+nvim = "0.11"
+
+[[case]]
+name = "R overwrites then extends"
+before = "‸ab"
+keys = "RXYZ<Esc>"
+after = "XY‸Z"
+mode = "normal"
+nvim = "0.11"
