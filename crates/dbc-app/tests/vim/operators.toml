@@ -1,0 +1,144 @@
+[[case]]
+name = "dw deletes word and trailing space"
+before = "foo ‸bar baz"
+keys = "dw"
+after = "foo ‸baz"
+register = { name = "\"", text = "bar ", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "de deletes to word end"
+before = "‸foo bar"
+keys = "de"
+after = "‸ bar"
+register = { name = "\"", text = "foo", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "d dollar and d zero delete to line ends"
+before = "ab‸cd\nef"
+keys = "d$d0"
+after = "‸b\nef"
+register = { name = "\"", text = "a", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "dj deletes two lines linewise"
+before = "‸a\nb\nc"
+keys = "dj"
+after = "‸c"
+register = { name = "\"", text = "a\nb\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "dd on last line moves cursor up"
+before = "a\n‸b"
+keys = "dd"
+after = "‸a"
+register = { name = "\"", text = "b\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "3dd with 2 lines left clamps"
+before = "a\n‸b\nc"
+keys = "3dd"
+after = "‸a"
+register = { name = "\"", text = "b\nc\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "dG deletes through last line"
+before = "a\n‸b\nc"
+keys = "dG"
+after = "‸a"
+register = { name = "\"", text = "b\nc\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "dgg deletes through first line"
+before = "a\n‸b\nc"
+keys = "dgg"
+after = "‸c"
+register = { name = "\"", text = "a\nb\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "df comma and d percent delete inclusively"
+before = "‸a,f(1, 2)x"
+keys = "df,d%"
+after = "‸x"
+register = { name = "\"", text = "f(1, 2)", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "cw behaves like ce on word"
+before = "‸foo bar"
+keys = "cwX<Esc>"
+after = "‸X bar"
+nvim = "0.11"
+[[case]]
+name = "cc replaces line without autoindent"
+before = "  ‸ab"
+keys = "ccX<Esc>"
+after = "‸X"
+nvim = "0.11"
+[[case]]
+name = "change then u restores in one step"
+before = "‸foo bar"
+keys = "cwX<Esc>u"
+after = "‸foo bar"
+nvim = "0.11"
+[[case]]
+name = "yw leaves text and sets register"
+before = "foo ‸bar baz"
+keys = "yw"
+after = "foo ‸bar baz"
+register = { name = "\"", text = "bar ", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "3yy then p pastes three lines below"
+before = "‸a\nb\nc"
+keys = "3yyGp"
+after = "a\nb\nc\n‸a\nb\nc"
+register = { name = "\"", text = "a\nb\nc\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "x with count clamps at line end"
+before = "a‸bc"
+keys = "9x"
+after = "‸a"
+register = { name = "\"", text = "bc", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "x on empty line and X at col 0 are no-ops"
+before = "‸\na"
+keys = "xX"
+after = "‸\na"
+nvim = "0.11"
+[[case]]
+name = "p and P paste charwise after and before cursor"
+before = "a‸bc"
+keys = "xphP"
+after = "a‸bcb"
+nvim = "0.11"
+[[case]]
+name = "P pastes linewise above cursor"
+before = "‸a\nb"
+keys = "ddP"
+after = "‸a\nb"
+nvim = "0.11"
+[[case]]
+name = "3p pastes three times"
+before = "‸ab"
+keys = "x3p"
+after = "baa‸a"
+nvim = "0.11"
+[[case]]
+name = "p linewise into empty buffer"
+before = "‸abc"
+keys = "ddp"
+after = "‸abc"
+nvim = "0.11"
+[[case]]
+name = "u undoes entire insert session"
+before = "ab‸c"
+keys = "iXY<Esc>u"
+after = "ab‸c"
+nvim = "0.11"
+[[case]]
+name = "2u undoes two commands and ctrl-r redoes one"
+before = "‸abc"
+keys = "xx2u<C-r>"
+after = "‸bc"
+nvim = "0.11"

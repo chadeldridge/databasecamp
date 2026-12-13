@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use datapack::guard::App;
 use dbc_app::editor::Buffer;
-use dbc_app::vim::{self, ClipboardPolicy};
+use dbc_app::vim::{self, ClipboardPolicy, RegisterKind};
 use dbc_app::{Focus, Message, State, update};
 use serde::Deserialize;
 
@@ -30,7 +30,7 @@ struct Case {
     keys: String,
     after: String,
     mode: Option<String>,
-    register: Option<toml::Value>,
+    register: Option<toml::Table>,
     clipboard: Option<String>,
     smartcase: Option<bool>,
     nvim: String,
@@ -112,11 +112,28 @@ fn run_case(file: &Path, case: &Case) {
             case.name
         );
     }
-    assert!(
-        case.register.is_none(),
-        "{}: registers not wired",
-        case.name
-    );
+    if let Some(ref exp) = case.register {
+        let ch = exp["name"]
+            .as_str()
+            .expect("name")
+            .chars()
+            .next()
+            .expect("char");
+        let reg = state.vim.registers().get(ch).expect("register set");
+        assert_eq!(
+            reg.text,
+            exp["text"].as_str().expect("text"),
+            "{}: reg text",
+            case.name
+        );
+        let kind = match exp["kind"].as_str().expect("kind") {
+            "charwise" => RegisterKind::Charwise,
+            "linewise" => RegisterKind::Linewise,
+            "blockwise" => RegisterKind::Blockwise,
+            other => panic!("{}: unknown register kind {other:?}", case.name),
+        };
+        assert_eq!(reg.kind, kind, "{}: reg kind", case.name);
+    }
 }
 
 #[test]

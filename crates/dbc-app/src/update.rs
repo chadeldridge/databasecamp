@@ -14,7 +14,8 @@ use crate::mode::format_idle_duration;
 use crate::state::{
     ConfirmState, Conn, Focus, Overlay, OverlayKind, RunChoice, RunChoiceState, RunState, State,
 };
-use crate::vim::{self, VimOutcome};
+use crate::vim::registers::Register;
+use crate::vim::{self, VimMode, VimOutcome};
 
 const ALREADY_RUNNING_MSG: &str = "a query is already running — F8 cancels";
 const SCOUT_LOCKED_MSG: &str = "DataScout is locked to VIEW";
@@ -91,10 +92,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
             }
             Vec::new()
         }
-        Message::Editor(editor_msg) => {
-            state.editor.current_mut().apply(editor_msg);
-            Vec::new()
-        }
+        Message::Editor(editor_msg) => apply_editor_msg(state, editor_msg),
         Message::Tabs(tabs_msg) => {
             leave_vim_insert(state);
             state.editor.apply(tabs_msg);
@@ -117,7 +115,37 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::ModeFailed(_) => handle_mode_lifecycle(state, msg),
         Message::OpenPalette { .. } => Vec::new(),
         Message::SetStatus(text) => set_status(state, text),
+        Message::Yank { .. } => handle_yank(state, msg),
     }
+}
+
+fn handle_yank(state: &mut State, msg: Message) -> Vec<Effect> {
+    if let Message::Yank {
+        text,
+        kind,
+        register,
+    } = msg
+    {
+        state
+            .vim
+            .registers_mut()
+            .set(register, Register { text, kind });
+    }
+    Vec::new()
+}
+
+fn apply_editor_msg(state: &mut State, msg: crate::editor::EditorMsg) -> Vec<Effect> {
+    use crate::editor::EditorMsg::{Redo, Undo};
+    let clamp =
+        state.vim_mode() && state.vim.mode() == VimMode::Normal && matches!(msg, Undo(_) | Redo(_));
+    state.editor.current_mut().apply(msg);
+    if clamp {
+        let b = &mut state.editor.current_mut().buffer;
+        let cur = b.cursor();
+        let c = vim::motion::clamp_normal_cursor(b, b.char_to_line(cur), cur);
+        b.set_cursor(c, None);
+    }
+    Vec::new()
 }
 
 fn focus_pane(state: &mut State, pane: Focus) -> Vec<Effect> {
