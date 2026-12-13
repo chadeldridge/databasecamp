@@ -229,20 +229,26 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
             effects.extend(dispatch_command(state, cmd, &args, now));
         }
     }
-    if state.overlay_kind() == OverlayKind::None
-        && state.focus == Focus::Editor
-        && state.vim_mode()
-        && let VimOutcome::Handled(msgs) = vim::handle(
-            &mut state.vim,
-            &state.editor.current().buffer,
-            key,
-            &state.vim_options,
-        )
-    {
-        for m in msgs {
-            effects.extend(update(state, m, now));
+    if state.overlay_kind() == OverlayKind::None && state.focus == Focus::Editor {
+        if state.vim_mode() || state.vim.is_searching() {
+            if let VimOutcome::Handled(msgs) = vim::handle(
+                &mut state.vim,
+                &state.editor.current().buffer,
+                key,
+                &state.vim_options,
+            ) {
+                for m in msgs {
+                    effects.extend(update(state, m, now));
+                }
+                return effects;
+            }
+        } else if key == Key::ctrl('f') {
+            state.vim.begin_search(
+                vim::SearchDir::Forward,
+                state.editor.current().buffer.cursor(),
+            );
+            return effects;
         }
-        return effects;
     }
     if !apply_resolution(state, &[key], key, now, &mut effects)
         && state.overlay_kind() == OverlayKind::None

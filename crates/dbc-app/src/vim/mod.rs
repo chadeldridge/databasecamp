@@ -5,12 +5,14 @@ pub mod motion;
 pub mod operator;
 pub mod options;
 pub mod registers;
+pub mod search;
 pub mod textobj;
 
 pub use motion::{FindKind, Motion, MotionKind, Target};
 pub use operator::{OpRange, Operator};
 pub use options::{ClipboardPolicy, VimOptions};
 pub use registers::{Register, RegisterKind, Registers};
+pub use search::{SearchDir, SearchState};
 pub use textobj::TextObject;
 
 use crate::editor::{Buffer, Edit, EditorMsg};
@@ -69,6 +71,14 @@ struct PendingOp {
     op_count: Option<usize>,
 }
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct SearchInput {
+    dir: SearchDir,
+    pattern: String,
+    saved_cursor: usize,
+    count: Option<usize>,
+}
+
 /// Mutable state for the pure Vim editing state machine.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct VimState {
@@ -78,6 +88,9 @@ pub struct VimState {
     pending_op: Option<PendingOp>,
     last_find: Option<(FindKind, char)>,
     registers: Registers,
+    last_search: Option<SearchState>,
+    search_highlighted: bool,
+    search_input: Option<SearchInput>,
 }
 
 impl Default for VimState {
@@ -97,6 +110,9 @@ impl VimState {
             pending_op: None,
             last_find: None,
             registers: Registers::new(),
+            last_search: None,
+            search_highlighted: false,
+            search_input: None,
         }
     }
 
@@ -104,6 +120,50 @@ impl VimState {
     #[must_use]
     pub const fn last_find(&self) -> Option<(FindKind, char)> {
         self.last_find
+    }
+
+    /// Returns the active highlighted search state, or `None` if no search is highlighted.
+    #[must_use]
+    pub const fn search(&self) -> Option<&SearchState> {
+        if self.search_highlighted {
+            self.last_search.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// Returns the most recently committed search state, even if highlighting was cleared.
+    #[must_use]
+    pub const fn last_search(&self) -> Option<&SearchState> {
+        self.last_search.as_ref()
+    }
+
+    /// Clears active search highlighting while preserving [`Self::last_search`] for `n`/`N`.
+    pub const fn clear_search_highlight(&mut self) {
+        self.search_highlighted = false;
+    }
+
+    /// Returns the active search prompt direction and typed pattern while searching.
+    #[must_use]
+    pub fn search_prompt(&self) -> Option<(SearchDir, &str)> {
+        self.search_input
+            .as_ref()
+            .map(|input| (input.dir, input.pattern.as_str()))
+    }
+
+    /// Returns `true` when an interactive search prompt is currently open.
+    #[must_use]
+    pub const fn is_searching(&self) -> bool {
+        self.search_input.is_some()
+    }
+
+    pub(crate) fn begin_search(&mut self, dir: SearchDir, saved_cursor: usize) {
+        self.search_input = Some(SearchInput {
+            dir,
+            pattern: String::new(),
+            saved_cursor,
+            count: self.count.take(),
+        });
     }
 
     /// Returns a shared reference to the Vim register bank.
@@ -137,11 +197,17 @@ impl VimState {
         }
     }
 
-    /// Exits Insert or Replace mode back to Normal, returning [`EditorMsg::EndUndoGroup`]
-    /// when an insert-session undo group was open.
+    /// Exits Insert, Replace, or active search prompt back to Normal, returning
+    /// [`EditorMsg::EndUndoGroup`] when an insert-session undo group was open or a cursor
+    /// restoration when cancelling an in-progress search prompt.
     pub fn leave_insert(&mut self) -> Option<Message> {
         self.count = None;
         self.prefix = PendingPrefix::None;
+        if let Some(input) = self.search_input.take() {
+            self.pending_op = None;
+            self.mode = VimMode::Normal;
+            return Some(move_to(input.saved_cursor));
+        }
         if matches!(self.mode, VimMode::Insert | VimMode::Replace) {
             self.mode = VimMode::Normal;
             Some(Message::Editor(EditorMsg::EndUndoGroup))
@@ -154,19 +220,23 @@ impl VimState {
         self.count = None;
         self.prefix = PendingPrefix::None;
         self.pending_op = None;
+        self.search_input = None;
     }
 }
 
 /// Processes a single normalized `key` against the read-only `buf`, updating `vim` and
 /// returning the resulting [`VimOutcome`].
 #[must_use]
-pub fn handle(vim: &mut VimState, buf: &Buffer, key: Key, _opts: &VimOptions) -> VimOutcome {
+pub fn handle(vim: &mut VimState, buf: &Buffer, key: Key, opts: &VimOptions) -> VimOutcome {
     let key = Key::new(key.code, key.mods);
     if is_global_chord(key) {
         return VimOutcome::Unhandled;
     }
+    if vim.search_input.is_some() {
+        return VimOutcome::Handled(handle_search_input(vim, buf, key, *opts));
+    }
     let msgs = match vim.mode {
-        VimMode::Normal | VimMode::OperatorPending => handle_normal(vim, buf, key),
+        VimMode::Normal | VimMode::OperatorPending => handle_normal(vim, buf, key, *opts),
         VimMode::Insert => handle_insert(vim, buf, key, false),
         VimMode::Replace => handle_insert(vim, buf, key, true),
         VimMode::Visual(_) => Vec::new(),
@@ -190,7 +260,7 @@ const fn is_global_chord(key: Key) -> bool {
             ))
 }
 
-fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
+fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key, opts: VimOptions) -> Vec<Message> {
     if key.mods.ctrl {
         let count = vim.count.take().unwrap_or(1).max(1);
         let busy = vim.pending_op.is_some() || vim.prefix != PendingPrefix::None;
@@ -254,6 +324,18 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
             };
             finish_find(vim, buf, kind, ch, true)
         }
+        KeyCode::Char('/') => {
+            vim.begin_search(SearchDir::Forward, buf.cursor());
+            Vec::new()
+        }
+        KeyCode::Char('?') => {
+            vim.begin_search(SearchDir::Backward, buf.cursor());
+            Vec::new()
+        }
+        KeyCode::Char('n') => repeat_search(vim, buf, false),
+        KeyCode::Char('N') => repeat_search(vim, buf, true),
+        KeyCode::Char('*') => search_word(vim, buf, SearchDir::Forward, opts),
+        KeyCode::Char('#') => search_word(vim, buf, SearchDir::Backward, opts),
         code => {
             if let Some(m) = normal_motion(code) {
                 finish_motion(vim, buf, m)
@@ -446,6 +528,170 @@ fn finish_textobj(vim: &mut VimState, buf: &Buffer, obj: TextObject) -> Vec<Mess
     msgs
 }
 
+fn handle_search_input(
+    vim: &mut VimState,
+    buf: &Buffer,
+    key: Key,
+    opts: VimOptions,
+) -> Vec<Message> {
+    if key.mods.ctrl {
+        return Vec::new();
+    }
+    let Some(mut inp) = vim.search_input.take() else {
+        return Vec::new();
+    };
+    match key.code {
+        KeyCode::Esc => {
+            let _ = cancel_op(vim);
+            restore_cursor(buf, inp.saved_cursor)
+        }
+        KeyCode::Enter => commit_search(vim, buf, inp, opts),
+        KeyCode::Backspace => {
+            if inp.pattern.pop().is_none() {
+                let _ = cancel_op(vim);
+                restore_cursor(buf, inp.saved_cursor)
+            } else {
+                preview_search(vim, buf, inp, opts)
+            }
+        }
+        KeyCode::Char(ch) if !ch.is_control() => {
+            inp.pattern.push(ch);
+            preview_search(vim, buf, inp, opts)
+        }
+        _ => {
+            vim.search_input = Some(inp);
+            Vec::new()
+        }
+    }
+}
+
+fn preview_search(
+    vim: &mut VimState,
+    buf: &Buffer,
+    inp: SearchInput,
+    opts: VimOptions,
+) -> Vec<Message> {
+    let msgs = if vim.pending_op.is_some() {
+        Vec::new()
+    } else if inp.pattern.is_empty() {
+        restore_cursor(buf, inp.saved_cursor)
+    } else {
+        let q = literal_query(inp.pattern.clone(), inp.dir, opts);
+        motion::apply_search(buf, inp.saved_cursor, &q, inp.count.unwrap_or(0)).map_or_else(
+            || restore_cursor(buf, inp.saved_cursor),
+            |(t, _)| vec![move_to(t.cursor)],
+        )
+    };
+    vim.search_input = Some(inp);
+    msgs
+}
+
+fn commit_search(
+    vim: &mut VimState,
+    buf: &Buffer,
+    inp: SearchInput,
+    opts: VimOptions,
+) -> Vec<Message> {
+    let query = if inp.pattern.is_empty() {
+        let Some(mut prev) = vim.last_search.clone() else {
+            let _ = cancel_op(vim);
+            return restore_cursor(buf, inp.saved_cursor);
+        };
+        prev.dir = inp.dir;
+        prev
+    } else {
+        literal_query(inp.pattern, inp.dir, opts)
+    };
+    let s = inp.saved_cursor;
+    run_search(vim, buf, &query, true, s, s, inp.count)
+}
+
+fn repeat_search(vim: &mut VimState, buf: &Buffer, reverse: bool) -> Vec<Message> {
+    let mc = vim.count.take();
+    let Some(mut q) = vim.last_search.clone() else {
+        return cancel_op(vim);
+    };
+    if reverse {
+        q.dir = q.dir.reverse();
+    }
+    let cur = buf.cursor();
+    run_search(vim, buf, &q, false, cur, cur, mc)
+}
+
+fn search_word(vim: &mut VimState, buf: &Buffer, dir: SearchDir, opts: VimOptions) -> Vec<Message> {
+    let (mc, cur) = (vim.count.take(), buf.cursor());
+    let Some((pattern, start)) = search::word_at_or_after(buf, cur) else {
+        return cancel_op(vim);
+    };
+    let q = SearchState {
+        pattern,
+        dir,
+        whole_word: true,
+        ignore_case: opts.smartcase_search,
+    };
+    run_search(vim, buf, &q, true, start, cur, mc)
+}
+
+fn run_search(
+    vim: &mut VimState,
+    buf: &Buffer,
+    query: &SearchState,
+    save: bool,
+    from: usize,
+    op_from: usize,
+    mc: Option<usize>,
+) -> Vec<Message> {
+    if save {
+        vim.last_search = Some(query.clone());
+    }
+    vim.search_highlighted = true;
+    let n = vim
+        .pending_op
+        .map_or_else(|| mc.unwrap_or(0), |p| combine_counts(p.op_count, mc));
+    let Some((target, wrapped)) = motion::apply_search(buf, from, query, n) else {
+        let _ = cancel_op(vim);
+        let mut msgs = restore_cursor(buf, op_from);
+        msgs.push(Message::SetStatus(format!(
+            "Pattern not found: {}",
+            query.pattern
+        )));
+        return msgs;
+    };
+    let mut msgs = if let Some(p) = vim.pending_op {
+        finish_op(
+            vim,
+            p.op,
+            Some(operator::range_for(&target, op_from, buf)),
+            buf,
+        )
+    } else {
+        vec![move_to(target.cursor)]
+    };
+    if wrapped {
+        msgs.push(Message::SetStatus(
+            search::wrap_status(query.dir).to_owned(),
+        ));
+    }
+    msgs
+}
+
+fn literal_query(pattern: String, dir: SearchDir, opts: VimOptions) -> SearchState {
+    let ignore_case = opts.smartcase_search && !pattern.chars().any(char::is_uppercase);
+    SearchState {
+        pattern,
+        dir,
+        whole_word: false,
+        ignore_case,
+    }
+}
+
+fn restore_cursor(buf: &Buffer, saved: usize) -> Vec<Message> {
+    (buf.cursor() != saved)
+        .then(|| move_to(saved))
+        .into_iter()
+        .collect()
+}
+
 fn handle_normal_mode_entry(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec<Message> {
     if code == KeyCode::Char('r') {
         vim.prefix = PendingPrefix::Replace;
@@ -621,7 +867,10 @@ mod tests {
 
     use datapack::guard::App;
 
-    use super::{ClipboardPolicy, VimMode, VimOptions, VimOutcome, VimState, VisualKind, handle};
+    use super::{
+        ClipboardPolicy, SearchDir, VimMode, VimOptions, VimOutcome, VimState, VisualKind, handle,
+        keys,
+    };
     use crate::editor::{Buffer, EditorMsg, EditorTabsMsg};
     use crate::input::{Key, KeyCode};
     use crate::message::Message;
@@ -751,5 +1000,61 @@ mod tests {
             let _ = update(s, Message::Tabs(EditorTabsMsg::Close), now);
             let _ = update(s, Message::Tabs(EditorTabsMsg::ReopenClosed), now);
         });
+    }
+
+    fn feed(state: &mut State, seq: &str) {
+        let now = Instant::now();
+        for k in keys::parse(seq).expect("valid keys") {
+            let _ = update(state, Message::Key(k), now);
+        }
+    }
+
+    #[test]
+    fn search_status_highlight_and_non_modal_ctrl_f() {
+        fn msg(st: &State) -> Option<&str> {
+            st.status.message.as_ref().map(|m| m.text.as_str())
+        }
+        let cur = |st: &State| st.editor.current().buffer.cursor();
+        let mut s = State::new(vec![], App::Studio);
+        s.focus = Focus::Editor;
+        s.editor.current_mut().buffer = Buffer::from_text("foo bar");
+        s.editor.current_mut().buffer.set_cursor(4, None);
+
+        feed(&mut s, "/f");
+        assert_eq!(s.vim.search_prompt(), Some((SearchDir::Forward, "f")));
+        feed(&mut s, "oo<CR>");
+        assert_eq!((s.vim.search_prompt(), cur(&s)), (None, 0));
+        assert_eq!(msg(&s), Some("search hit BOTTOM, continuing at TOP"));
+        assert!(s.vim.search().is_some());
+        s.vim.clear_search_highlight();
+        assert!(s.vim.search().is_none() && s.vim.last_search().is_some());
+
+        feed(&mut s, "?bar<CR>");
+        assert!(cur(&s) == 4 && s.vim.search().is_some());
+        assert_eq!(msg(&s), Some("search hit TOP, continuing at BOTTOM"));
+
+        feed(&mut s, "/zzz<CR>");
+        assert_eq!((cur(&s), msg(&s)), (4, Some("Pattern not found: zzz")));
+        feed(&mut s, "/a<BS><BS>h");
+        assert_eq!(cur(&s), 3);
+
+        s.set_vim_mode(false);
+        s.editor.current_mut().buffer = Buffer::from_text("alpha beta alpha");
+        feed(&mut s, "<C-f>betx<BS>a");
+        assert_eq!(s.vim.search_prompt(), Some((SearchDir::Forward, "beta")));
+        feed(&mut s, "<Esc>");
+        assert_eq!((s.vim.search_prompt(), cur(&s)), (None, 0));
+        feed(&mut s, "<C-f>alpha<CR>");
+        assert_eq!(
+            (cur(&s), s.vim.search().map(|q| q.pattern.as_str())),
+            (11, Some("alpha"))
+        );
+        feed(&mut s, "<C-f><CR>");
+        assert_eq!(
+            (cur(&s), msg(&s)),
+            (0, Some("search hit BOTTOM, continuing at TOP"))
+        );
+        feed(&mut s, "Z");
+        assert!(s.editor.current().buffer.text().starts_with("Zalpha"));
     }
 }
