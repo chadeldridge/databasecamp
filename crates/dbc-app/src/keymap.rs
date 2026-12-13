@@ -5,8 +5,9 @@ use std::time::Duration;
 use datagear::AccessMode;
 
 use crate::editor::{EditorMsg, EditorTabsMsg, Motion};
+use crate::grid::GridMotion;
 use crate::input::{Key, KeyCode};
-use crate::message::{ListMsg, Message, TreeMsg};
+use crate::message::{GridMsg, ListMsg, Message, TreeMsg};
 use crate::state::{Focus, OverlayKind, RunChoice};
 use crate::vim;
 
@@ -14,6 +15,7 @@ use crate::vim;
 pub const KEY_SEQUENCE_TIMEOUT: Duration = Duration::from_millis(500);
 
 const EDITOR_PAGE_LINES: usize = 20;
+const GRID_PAGE_ROWS: usize = 20;
 
 /// Active input context evaluated when resolving key bindings.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -172,6 +174,25 @@ pub fn default_message(id: &CommandId, args: &Args) -> Option<Message> {
         ("tree-collapse", _) => Some(M::Schema(TreeMsg::Collapse)),
         ("tree-toggle", _) => Some(M::Schema(TreeMsg::Toggle)),
         ("reload-schema", _) => Some(M::LoadSchema),
+        ("grid-move", Some(dir)) => Some(M::Grid(GridMsg::Move(match dir {
+            "up" => GridMotion::Up,
+            "down" => GridMotion::Down,
+            "left" => GridMotion::Left,
+            "right" => GridMotion::Right,
+            "page-up" => GridMotion::PageUp(GRID_PAGE_ROWS),
+            "page-down" => GridMotion::PageDown(GRID_PAGE_ROWS),
+            "half-page-up" => GridMotion::HalfPageUp,
+            "half-page-down" => GridMotion::HalfPageDown,
+            "first-row" => GridMotion::FirstRow,
+            "last-row" => GridMotion::LastRow,
+            "first-col" => GridMotion::FirstCol,
+            "last-col" => GridMotion::LastCol,
+            _ => return None,
+        }))),
+        ("grid-next-tab", _) => Some(M::Grid(GridMsg::NextTab)),
+        ("grid-prev-tab", _) => Some(M::Grid(GridMsg::PrevTab)),
+        ("grid-select-tab", Some(s)) => Some(M::Grid(GridMsg::SelectTab(s.parse().ok()?))),
+        ("grid-select-last-tab", _) => Some(M::Grid(GridMsg::SelectLastTab)),
         ("confirm-yes", _) => Some(M::ConfirmYes),
         ("confirm-no", _) => Some(M::ConfirmNo),
         ("run-choice-single", _) => Some(M::ConfirmRunChoice(RunChoice::Single)),

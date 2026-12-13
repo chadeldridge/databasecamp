@@ -2,11 +2,16 @@
 
 use std::time::Instant;
 
+use datagear::ExecOpts;
+use datagear::sql::{StatementSpan, split_spans};
+
 use crate::effect::Effect;
 use crate::input::Key;
 use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolution};
 use crate::message::Message;
-use crate::state::{Conn, Focus, Overlay, OverlayKind, RunChoice, RunState, State};
+use crate::state::{Conn, Focus, Overlay, OverlayKind, RunChoice, RunChoiceState, RunState, State};
+
+const ALREADY_RUNNING_MSG: &str = "a query is already running — F8 cancels";
 
 /// Applies `msg` to `state` at monotonic time `now` and returns any effects to run.
 ///
@@ -89,17 +94,20 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
             Vec::new()
         }
         Message::Run
-        | Message::RunAtCursor
         | Message::RunSelection
+        | Message::RunAtCursor
         | Message::ConfirmRunChoice(_)
         | Message::Cancel
-        | Message::RequestMode(_)
-        | Message::ConfirmYes
         | Message::RunFinished(_)
-        | Message::RunFailed(_)
+        | Message::RunFailed(_) => handle_run_lifecycle(state, msg, now),
+        Message::Grid(grid_msg) => {
+            state.grid.apply(grid_msg);
+            Vec::new()
+        }
+        Message::RequestMode(_)
+        | Message::ConfirmYes
         | Message::ModeChanged { .. }
-        | Message::ModeFailed(_)
-        | Message::Grid(_) => Vec::new(),
+        | Message::ModeFailed(_) => Vec::new(),
     }
 }
 
@@ -235,4 +243,127 @@ fn handle_schema_lifecycle(state: &mut State, msg: Message) -> Vec<Effect> {
         }
         _ => Vec::new(),
     }
+}
+
+fn dialect_of(conn: &Conn) -> Option<&str> {
+    match conn {
+        Conn::Connected(info) => Some(info.driver.as_str()),
+        Conn::Disconnected | Conn::Connecting { .. } => None,
+    }
+}
+
+fn start_run(state: &mut State, text: String, now: Instant) -> Vec<Effect> {
+    state.run = RunState::Running { started: now };
+    state.status.clear();
+    let opts = ExecOpts::default();
+    vec![Effect::RunAdhoc { text, opts }]
+}
+
+fn run_checked(state: &mut State, text: String, now: Instant) -> Vec<Effect> {
+    if split_spans(dialect_of(&state.conn), &text).is_empty() {
+        state.status.set_info("nothing to run");
+        Vec::new()
+    } else {
+        start_run(state, text, now)
+    }
+}
+
+fn handle_run_lifecycle(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
+    let running = matches!(state.run, RunState::Running { .. });
+    match msg {
+        Message::Run | Message::RunSelection | Message::RunAtCursor if running => {
+            state.status.set_warn(ALREADY_RUNNING_MSG);
+            Vec::new()
+        }
+        Message::Run => run_checked(state, state.editor.current().buffer.text(), now),
+        Message::RunSelection => {
+            if let Some(sel) = state.editor.current().selected_text() {
+                run_checked(state, sel, now)
+            } else {
+                state.status.set_info("no text selected");
+                Vec::new()
+            }
+        }
+        Message::RunAtCursor => handle_run_at_cursor(state, now),
+        Message::ConfirmRunChoice(choice) => {
+            let Overlay::RunChoice(rc) = std::mem::take(&mut state.overlay) else {
+                return Vec::new();
+            };
+            if running {
+                state.status.set_warn(ALREADY_RUNNING_MSG);
+                return Vec::new();
+            }
+            let text = if choice == RunChoice::Single {
+                rc.single
+            } else {
+                rc.sequence
+            };
+            start_run(state, text, now)
+        }
+        Message::Cancel if running => {
+            state.status.set_info("cancelling query…");
+            vec![Effect::Cancel]
+        }
+        Message::Cancel => {
+            state.status.set_info("no query is running");
+            Vec::new()
+        }
+        Message::RunFinished(outcome) => {
+            state.run = RunState::Idle;
+            state.grid.set_results(outcome);
+            state.status.clear();
+            Vec::new()
+        }
+        Message::RunFailed(err) => {
+            state.run = RunState::Idle;
+            state.grid.error = Some(err.clone());
+            state.status.set_error(err);
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn handle_run_at_cursor(state: &mut State, now: Instant) -> Vec<Effect> {
+    if let Some(sel) = state.editor.current().selected_text() {
+        return run_checked(state, sel, now);
+    }
+    let text = state.editor.current().buffer.text();
+    let spans = split_spans(dialect_of(&state.conn), &text);
+    match spans.as_slice() {
+        [] => {
+            state.status.set_info("nothing to run");
+            Vec::new()
+        }
+        [only] => start_run(state, text[only.start..only.end].to_owned(), now),
+        spans => {
+            let cur = state.editor.current().buffer.cursor();
+            let byte = text.char_indices().nth(cur).map_or(text.len(), |(b, _)| b);
+            let single_index = span_at_cursor(&text, spans, byte);
+            let sp = spans[single_index];
+            state.overlay = Overlay::RunChoice(RunChoiceState {
+                single: text[sp.start..sp.end].to_owned(),
+                sequence: text,
+                single_index,
+                total_statements: spans.len(),
+                selected: 0,
+            });
+            Vec::new()
+        }
+    }
+}
+
+fn span_at_cursor(text: &str, spans: &[StatementSpan], byte: usize) -> usize {
+    if let Some(i) = spans.iter().position(|s| byte >= s.start && byte <= s.end) {
+        return i;
+    }
+    if let Some(prev) = spans.iter().rposition(|s| s.end < byte)
+        && !text[spans[prev].end..byte].contains('\n')
+    {
+        return prev;
+    }
+    spans
+        .iter()
+        .position(|s| s.start > byte)
+        .unwrap_or_else(|| spans.len().saturating_sub(1))
 }

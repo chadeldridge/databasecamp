@@ -3,6 +3,7 @@
 pub mod connections;
 pub mod editor;
 pub mod effect;
+pub mod grid;
 pub mod input;
 pub mod keymap;
 pub mod message;
