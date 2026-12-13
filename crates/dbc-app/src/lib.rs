@@ -3,11 +3,13 @@
 pub mod editor;
 pub mod effect;
 pub mod input;
+pub mod keymap;
 pub mod message;
 pub mod runtime;
 pub mod state;
 pub mod theme;
 pub mod update;
+pub mod vim;
 
 pub use effect::Effect;
 pub use message::{Message, ModeChangeReason};
