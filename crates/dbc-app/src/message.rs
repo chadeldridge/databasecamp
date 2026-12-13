@@ -6,6 +6,7 @@ use datagear::{AccessMode, SchemaTree};
 use datapack::session::RunOutcome;
 
 use crate::editor::{EditorMsg, EditorTabsMsg};
+use crate::grid::GridMotion;
 use crate::input::Key;
 use crate::state::{ConnInfo, Focus, RunChoice};
 
@@ -57,8 +58,19 @@ pub enum TreeMsg {
 }
 
 /// Intents routed to the result grid pane.
-#[derive(Clone, Debug)]
-pub enum GridMsg {}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GridMsg {
+    /// Move the active cell cursor within the current result tab.
+    Move(GridMotion),
+    /// Switch to the next result tab (wrapping around).
+    NextTab,
+    /// Switch to the previous result tab (wrapping around).
+    PrevTab,
+    /// Jump to the zero-based result tab index (clamped to the last tab).
+    SelectTab(usize),
+    /// Jump to the last result tab.
+    SelectLastTab,
+}
 
 /// Input events, user intents, and async runtime results for the TEA loop.
 #[derive(Clone, Debug)]

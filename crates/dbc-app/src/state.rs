@@ -8,6 +8,7 @@ use datapack::guard::App;
 
 pub use crate::connections::ConnectionsState;
 use crate::editor::{EditorTabs, TabId, TabOrigin};
+pub use crate::grid::GridState;
 use crate::input::Key;
 use crate::keymap::{Args, CommandId, Keymap};
 pub use crate::schema::SchemaState;
@@ -186,10 +187,6 @@ impl StatusLine {
     }
 }
 
-/// Result grid pane state.
-#[derive(Default, Clone, PartialEq, Eq, Debug)]
-pub struct GridState;
-
 /// Root application state for the TEA loop.
 #[derive(Clone, PartialEq, Debug)]
 pub struct State {
@@ -240,7 +237,7 @@ impl State {
             connections: ConnectionsState::new(profiles),
             schema: SchemaState::default(),
             editor: EditorTabs::new(),
-            grid: GridState,
+            grid: GridState::default(),
             status: StatusLine::default(),
             quit: false,
             initial_connection: None,
