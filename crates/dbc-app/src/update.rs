@@ -67,6 +67,14 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
                 Vec::new()
             }
         }
+        Message::Editor(editor_msg) => {
+            state.editor.current_mut().apply(editor_msg);
+            Vec::new()
+        }
+        Message::Tabs(tabs_msg) => {
+            state.editor.apply(tabs_msg);
+            Vec::new()
+        }
         Message::Key(_)
         | Message::Run
         | Message::RunAtCursor
@@ -82,8 +90,6 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::SchemaFailed(_)
         | Message::ModeChanged { .. }
         | Message::ModeFailed(_)
-        | Message::Editor(_)
-        | Message::Tabs(_)
         | Message::Grid(_)
         | Message::Connections(_)
         | Message::Schema(_) => Vec::new(),

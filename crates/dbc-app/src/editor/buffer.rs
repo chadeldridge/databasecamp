@@ -8,37 +8,7 @@ use crate::editor::cursor::{
     self, Cursor, char_at_display_col, display_col, line_len_without_break,
     line_text_without_break, next_grapheme, next_word_start, prev_grapheme, prev_word_start,
 };
-
-/// Granularity of an editor text selection.
-#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SelectionKind {
-    /// Character-wise selection.
-    #[default]
-    Char,
-    /// Line-wise selection.
-    Line,
-    /// Block-wise (rectangular) selection.
-    Block,
-}
-
-/// Active text selection defined by an anchor and moving head (char indices).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Selection {
-    /// Fixed starting char index of the selection.
-    pub anchor: usize,
-    /// Active moving char index of the selection.
-    pub head: usize,
-    /// Selection granularity.
-    pub kind: SelectionKind,
-}
-
-impl Selection {
-    /// Returns the ordered half-open char range `min(anchor, head)..max(anchor, head)`.
-    #[must_use]
-    pub fn range(&self) -> Range<usize> {
-        self.anchor.min(self.head)..self.anchor.max(self.head)
-    }
-}
+use crate::editor::selection::Selection;
 
 /// Rope-backed text document holding cursor and selection state.
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
@@ -233,5 +203,19 @@ impl Buffer {
     /// Replaces the active selection.
     pub const fn set_selection(&mut self, s: Option<Selection>) {
         self.selection = s;
+    }
+
+    /// Mutates the underlying rope by replacing `range` with `text`.
+    pub(crate) fn replace_raw(&mut self, range: Range<usize>, text: &str) -> usize {
+        let len = self.rope.len_chars();
+        let start = range.start.min(len);
+        let end = range.end.min(len).max(start);
+        if start < end {
+            self.rope.remove(start..end);
+        }
+        if !text.is_empty() {
+            self.rope.insert(start, text);
+        }
+        start + text.chars().count()
     }
 }

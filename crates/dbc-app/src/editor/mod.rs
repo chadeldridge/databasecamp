@@ -2,18 +2,12 @@
 
 mod buffer;
 mod cursor;
+mod edit;
+mod selection;
+mod tabs;
 
-pub use buffer::{Buffer, Selection, SelectionKind};
+pub use buffer::Buffer;
 pub use cursor::Cursor;
-
-/// Open editor tabs and tab navigation state.
-#[derive(Default, Clone, PartialEq, Eq, Debug)]
-pub struct EditorTabs;
-
-/// Editing intents routed to the active editor buffer.
-#[derive(Clone, Debug)]
-pub enum EditorMsg {}
-
-/// Tab management intents routed to [`EditorTabs`].
-#[derive(Clone, Debug)]
-pub enum EditorTabsMsg {}
+pub use edit::{Edit, EditorMsg, EditorState, Motion};
+pub use selection::{Selection, SelectionKind};
+pub use tabs::{EditorTabs, EditorTabsMsg, Tab, TabId, TabOrigin};

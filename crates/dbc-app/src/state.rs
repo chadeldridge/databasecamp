@@ -6,7 +6,7 @@ use datagear::AccessMode;
 use datapack::config::ConnectionProfile;
 use datapack::guard::App;
 
-use crate::editor::EditorTabs;
+use crate::editor::{EditorTabs, TabId, TabOrigin};
 
 /// Active workspace pane receiving keyboard focus.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -243,7 +243,7 @@ impl State {
                 selected: 0,
             },
             schema: SchemaState,
-            editor: EditorTabs,
+            editor: EditorTabs::new(),
             grid: GridState,
             status: StatusLine::default(),
             quit: false,
@@ -259,5 +259,11 @@ impl State {
             Overlay::Confirm(_) => OverlayKind::Confirm,
             Overlay::RunChoice(_) => OverlayKind::RunChoice,
         }
+    }
+
+    /// Opens a new editor tab, focuses it, and returns its [`TabId`].
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn open_tab(&mut self, title: String, text: String, origin: TabOrigin) -> TabId {
+        self.editor.open_tab(title, &text, origin)
     }
 }
