@@ -2,6 +2,7 @@
 
 mod cancel;
 mod connect;
+mod run;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -114,6 +115,7 @@ impl From<ResolveError> for SessionError {
 /// A live database session enforcing access modes, per-mode logins, and the
 /// database read-only guard.
 pub struct Session {
+    app: App,
     profile: ConnectionProfile,
     mode_state: ModeState,
     idle_revert: Duration,
@@ -186,6 +188,7 @@ impl Session {
         let dialect = driver.dialect();
 
         Ok(Self {
+            app,
             profile,
             mode_state,
             idle_revert: ctx.idle_revert,
@@ -296,6 +299,18 @@ impl Session {
         let res = conn.close().await;
         drop(tunnel);
         res.map_err(SessionError::from)
+    }
+
+    async fn touch_activity(&mut self, now: Instant) -> Result<(), SessionError> {
+        let old_mode = self.mode_state.current();
+        let next = self.mode_state.clone().touch(now, self.idle_revert);
+        let new_mode = next.current();
+        if new_mode == old_mode {
+            self.mode_state = next;
+            Ok(())
+        } else {
+            self.apply_mode_transition(old_mode, new_mode, next).await
+        }
     }
 
     async fn apply_mode_transition(

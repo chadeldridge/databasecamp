@@ -7,13 +7,17 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use datagear::{AccessMode, Endpoint, TlsMode};
+use datagear::sql::SqlDialect;
+use datagear::{AccessMode, DriverError, Endpoint, ExecOpts, StatementResult, TlsMode};
 use datapack::config::{ConnectionProfile, CredentialRef, SshAuth, SshConfig};
 use datapack::credential::{CredentialKey, MemoryStore, SecretStore, SecretString};
-use datapack::guard::{App, ModeError};
+use datapack::guard::{App, ModeError, RunDenied};
 use datapack::paths::project_dirs;
 use datapack::registry::GearRegistry;
-use datapack::session::{Session, SessionContext, SessionError, default_runtime_dir};
+use datapack::script::{
+    Approval, PreparedScript, ScriptError, load_script, parse_approvals, prepare,
+};
+use datapack::session::{ApprovalUsed, Session, SessionContext, SessionError, default_runtime_dir};
 use support::fake_driver::{FakeDriver, FakeLog};
 
 fn profile(db_guard: bool) -> ConnectionProfile {
@@ -35,10 +39,10 @@ fn profile(db_guard: bool) -> ConnectionProfile {
     }
 }
 
-fn setup_ctx() -> (SessionContext, Arc<Mutex<FakeLog>>) {
+fn setup_ctx() -> (SessionContext, FakeDriver, Arc<Mutex<FakeLog>>) {
     let (driver, log) = FakeDriver::new();
     let mut registry = GearRegistry::new();
-    registry.register(Arc::new(driver));
+    registry.register(Arc::new(driver.clone()));
     let secrets = Arc::new(MemoryStore::new());
     for (k, pw) in [("k1", "pw1"), ("k2", "pw2")] {
         secrets
@@ -52,12 +56,12 @@ fn setup_ctx() -> (SessionContext, Arc<Mutex<FakeLog>>) {
         idle_revert: Duration::from_mins(1),
         runtime_dir: std::env::temp_dir().join("dbc-session-test"),
     };
-    (ctx, log)
+    (ctx, driver, log)
 }
 
 #[tokio::test]
 async fn open_view_applies_guard() {
-    let (ctx, log) = setup_ctx();
+    let (ctx, _, log) = setup_ctx();
     let mut s = Session::open(&ctx, profile(true), App::Studio, Instant::now())
         .await
         .unwrap();
@@ -87,7 +91,7 @@ async fn open_view_applies_guard() {
 
 #[tokio::test]
 async fn open_without_db_guard_applies_none() {
-    let (ctx, log) = setup_ctx();
+    let (ctx, _, log) = setup_ctx();
     let s = Session::open(&ctx, profile(false), App::Studio, Instant::now())
         .await
         .unwrap();
@@ -98,7 +102,7 @@ async fn open_without_db_guard_applies_none() {
 
 #[tokio::test]
 async fn switch_to_edit_with_own_login_reconnects() {
-    let (ctx, log) = setup_ctx();
+    let (ctx, _, log) = setup_ctx();
     let mut p = profile(true);
     p.mode_credentials.insert(
         AccessMode::Edit,
@@ -129,7 +133,7 @@ async fn switch_to_edit_with_own_login_reconnects() {
 
 #[tokio::test]
 async fn leaving_view_clears_db_guard() {
-    let (ctx, log) = setup_ctx();
+    let (ctx, _, log) = setup_ctx();
     let t0 = Instant::now();
     let mut s = Session::open(&ctx, profile(true), App::Studio, t0)
         .await
@@ -148,7 +152,7 @@ async fn leaving_view_clears_db_guard() {
 
 #[tokio::test]
 async fn switch_above_ceiling_is_mode_error() {
-    let (ctx, _) = setup_ctx();
+    let (ctx, _, _) = setup_ctx();
     let t0 = Instant::now();
     let mut s = Session::open(&ctx, profile(true), App::Studio, t0)
         .await
@@ -169,7 +173,7 @@ async fn switch_above_ceiling_is_mode_error() {
 
 #[tokio::test]
 async fn scout_is_locked() {
-    let (ctx, _) = setup_ctx();
+    let (ctx, _, _) = setup_ctx();
     let mut p = profile(true);
     p.max_mode = AccessMode::Admin;
     let t0 = Instant::now();
@@ -187,7 +191,7 @@ async fn scout_is_locked() {
 
 #[tokio::test]
 async fn tick_reverts_after_idle() {
-    let (ctx, log) = setup_ctx();
+    let (ctx, _, log) = setup_ctx();
     let t0 = Instant::now();
     let mut s = Session::open(&ctx, profile(true), App::Studio, t0)
         .await
@@ -213,7 +217,7 @@ async fn tick_reverts_after_idle() {
 
 #[tokio::test]
 async fn unknown_driver() {
-    let (ctx, _) = setup_ctx();
+    let (ctx, _, _) = setup_ctx();
     let mut p = profile(true);
     p.driver = "nope".into();
     let err = Session::open(&ctx, p, App::Studio, Instant::now())
@@ -224,7 +228,7 @@ async fn unknown_driver() {
 
 #[tokio::test]
 async fn missing_host_is_config_error() {
-    let (ctx, _) = setup_ctx();
+    let (ctx, _, _) = setup_ctx();
     let mut p1 = profile(true);
     p1.host = None;
     let mut p2 = profile(true);
@@ -248,7 +252,7 @@ async fn missing_host_is_config_error() {
 
 #[tokio::test]
 async fn gcp_credential_unsupported() {
-    let (ctx, _) = setup_ctx();
+    let (ctx, _, _) = setup_ctx();
     let mut p = profile(true);
     p.credential = CredentialRef::GcpAdc;
     let err = Session::open(&ctx, p, App::Studio, Instant::now())
@@ -269,4 +273,244 @@ fn default_runtime_dir_is_under_project_dirs() {
             .map_or_else(|| dirs.cache_dir().join("run"), Path::to_path_buf)
     });
     assert_eq!(default_runtime_dir(), expected);
+}
+
+fn prep_pg(src: &str) -> PreparedScript {
+    let d = SqlDialect::postgres();
+    prepare(load_script(src, &d).unwrap(), &d).unwrap()
+}
+
+fn approval_for(fp: &datapack::script::Fingerprint) -> Vec<Approval> {
+    let src = format!(
+        "[[approval]]\nscript = \"s.sql\"\nfingerprint = \"{fp}\"\nmodes = [\"view\"]\nconnections = [\"test\"]\napproved_by = \"Pat\"\napproved_at = 2026-12-03T10:00:00Z\n"
+    );
+    parse_approvals(&src).unwrap().approvals
+}
+
+#[tokio::test]
+async fn adhoc_denied_sends_nothing() {
+    let (ctx, _, log) = setup_ctx();
+    let t0 = Instant::now();
+    let mut s = Session::open(&ctx, profile(true), App::Studio, t0)
+        .await
+        .unwrap();
+    let err = s
+        .run_adhoc("DELETE FROM t", ExecOpts::default(), t0)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        SessionError::Denied(RunDenied::NotPermitted(_))
+    ));
+    assert!(log.lock().unwrap().executes.is_empty());
+}
+
+#[tokio::test]
+async fn adhoc_sends_exact_text() {
+    let (ctx, driver, log) = setup_ctx();
+    driver.push_result(Ok(vec![StatementResult {
+        columns: Vec::new(),
+        rows: Vec::new(),
+        rows_affected: None,
+        truncated: false,
+        total_rows: None,
+    }]));
+    let t0 = Instant::now();
+    let mut s = Session::open(&ctx, profile(true), App::Studio, t0)
+        .await
+        .unwrap();
+    let sql = "SELECT /* keep exact */ 1";
+    let out = s.run_adhoc(sql, ExecOpts::default(), t0).await.unwrap();
+    assert_eq!(out.login_mode, AccessMode::View);
+    assert!(out.approval.is_none());
+    assert_eq!(out.statements.len(), 1);
+    assert_eq!(out.results.len(), 1);
+    assert_eq!(
+        log.lock().unwrap().executes,
+        vec![(sql.to_owned(), Vec::new())]
+    );
+}
+
+#[tokio::test]
+async fn comment_only_sends_nothing() {
+    let (ctx, _, log) = setup_ctx();
+    let t0 = Instant::now();
+    let mut s = Session::open(&ctx, profile(true), App::Studio, t0)
+        .await
+        .unwrap();
+    let out = s
+        .run_adhoc("  -- note\n/* block */ ", ExecOpts::default(), t0)
+        .await
+        .unwrap();
+    assert!(out.results.is_empty());
+    assert!(out.statements.is_empty());
+    assert_eq!(out.login_mode, AccessMode::View);
+    assert!(out.approval.is_none());
+    assert!(log.lock().unwrap().executes.is_empty());
+}
+
+#[tokio::test]
+async fn script_normal_run_uses_session_connection() {
+    let (ctx, _, log) = setup_ctx();
+    let t0 = Instant::now();
+    let mut s = Session::open(&ctx, profile(true), App::Studio, t0)
+        .await
+        .unwrap();
+    let prep = prep_pg(
+        "-- dbc:script\n-- name = \"q\"\n-- [vars.N]\n-- type = \"integer\"\nSELECT {{N}}\n",
+    );
+    let inputs = BTreeMap::from([("N".into(), SecretString::from("42"))]);
+    let out = s
+        .run_script(&prep, &inputs, &[], ExecOpts::default(), t0)
+        .await
+        .unwrap();
+    assert_eq!(out.login_mode, AccessMode::View);
+    assert!(out.approval.is_none());
+    let l = log.lock().unwrap();
+    assert_eq!(l.connects.len(), 1);
+    assert!(l.closes.is_empty());
+    assert_eq!(
+        l.executes,
+        vec![("SELECT $1\n".to_owned(), vec!["42".to_owned()])]
+    );
+}
+
+#[tokio::test]
+async fn approved_run_uses_short_lived_admin_login() {
+    let (ctx, _, log) = setup_ctx();
+    let mut p = profile(true);
+    p.max_mode = AccessMode::Admin;
+    p.mode_credentials.insert(
+        AccessMode::Admin,
+        CredentialRef::Keyring { key: "k2".into() },
+    );
+    let t0 = Instant::now();
+    let mut s = Session::open(&ctx, p, App::Studio, t0).await.unwrap();
+    let prep = prep_pg("DROP TABLE t");
+    let approvals = approval_for(prep.fingerprint());
+    let out = s
+        .run_script(&prep, &BTreeMap::new(), &approvals, ExecOpts::default(), t0)
+        .await
+        .unwrap();
+    assert_eq!(s.mode(), AccessMode::View);
+    assert_eq!(out.login_mode, AccessMode::Admin);
+    assert_eq!(
+        out.approval,
+        Some(ApprovalUsed {
+            fingerprint: prep.fingerprint().clone(),
+            approved_by: "Pat".into(),
+            verified: true,
+        })
+    );
+    let l = log.lock().unwrap();
+    assert_eq!(l.connects.len(), 2);
+    assert_eq!(l.connects[1].1.as_deref(), Some("pw2"));
+    assert_eq!(l.guards, vec![true]);
+    assert_eq!(l.closes, vec![2]);
+}
+
+#[tokio::test]
+async fn scout_approved_unknown_runs_with_view_login() {
+    let (ctx, _, log) = setup_ctx();
+    let mut p = profile(true);
+    p.max_mode = AccessMode::Admin;
+    p.mode_credentials.insert(
+        AccessMode::Admin,
+        CredentialRef::Keyring { key: "k2".into() },
+    );
+    let t0 = Instant::now();
+    let mut s = Session::open(&ctx, p, App::Scout, t0).await.unwrap();
+    let prep = prep_pg("SELECT pg_advisory_lock(1)");
+    let approvals = approval_for(prep.fingerprint());
+    let out = s
+        .run_script(&prep, &BTreeMap::new(), &approvals, ExecOpts::default(), t0)
+        .await
+        .unwrap();
+    assert_eq!(out.login_mode, AccessMode::View);
+    assert_eq!(out.approval.as_ref().map(|a| a.verified), Some(false));
+    let l = log.lock().unwrap();
+    assert_eq!(l.connects.len(), 2);
+    assert_eq!(l.connects[1].1.as_deref(), Some("pw1"));
+    assert_eq!(l.guards, vec![true, true]);
+    assert_eq!(l.closes, vec![2]);
+}
+
+#[tokio::test]
+async fn cancel_reaches_short_lived_run() {
+    let (ctx, driver, log) = setup_ctx();
+    let mut p = profile(true);
+    p.max_mode = AccessMode::Admin;
+    p.mode_credentials.insert(
+        AccessMode::Admin,
+        CredentialRef::Keyring { key: "k2".into() },
+    );
+    let t0 = Instant::now();
+    let mut s = Session::open(&ctx, p, App::Studio, t0).await.unwrap();
+    let canceller = s.canceller();
+    let prep = prep_pg("DROP TABLE t");
+    let approvals = approval_for(prep.fingerprint());
+    driver.set_block_until_cancelled(true);
+
+    let inputs = BTreeMap::new();
+    let (res, ()) = tokio::join!(
+        s.run_script(&prep, &inputs, &approvals, ExecOpts::default(), t0),
+        async {
+            while log.lock().unwrap().executes.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            canceller.cancel().await.unwrap();
+        }
+    );
+    assert!(matches!(
+        res,
+        Err(SessionError::Driver(DriverError::Cancelled))
+    ));
+    assert_eq!(log.lock().unwrap().cancels, vec![2]);
+    assert_eq!(log.lock().unwrap().closes, vec![2]);
+    canceller.cancel().await.unwrap();
+    assert_eq!(log.lock().unwrap().cancels, vec![2, 1]);
+}
+
+#[tokio::test]
+async fn script_for_other_dialect_rejected() {
+    let (ctx, _, _) = setup_ctx();
+    let t0 = Instant::now();
+    let mut s = Session::open(&ctx, profile(true), App::Studio, t0)
+        .await
+        .unwrap();
+    let mysql = SqlDialect::mysql();
+    let prep = prepare(load_script("SELECT 1", &mysql).unwrap(), &mysql).unwrap();
+    let err = s
+        .run_script(&prep, &BTreeMap::new(), &[], ExecOpts::default(), t0)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        SessionError::Script(ScriptError::DialectMismatch { ref expected, ref found })
+            if expected == "postgres" && found == "mysql"
+    ));
+}
+
+#[tokio::test]
+async fn outcome_and_errors_never_leak_secrets() {
+    let (ctx, _, _) = setup_ctx();
+    let t0 = Instant::now();
+    let mut s = Session::open(&ctx, profile(true), App::Studio, t0)
+        .await
+        .unwrap();
+    let prep = prep_pg(
+        "-- dbc:script\n-- name = \"sec\"\n-- [vars.TOKEN]\n-- type = \"text\"\n-- secret = true\nSELECT {{TOKEN}}\n",
+    );
+    let inputs = BTreeMap::from([("TOKEN".into(), SecretString::from("s3cr3t-param"))]);
+    let out = s
+        .run_script(&prep, &inputs, &[], ExecOpts::default(), t0)
+        .await
+        .unwrap();
+    assert!(!format!("{out:?}").contains("s3cr3t-param"));
+    let err = s
+        .run_script(&prep, &BTreeMap::new(), &[], ExecOpts::default(), t0)
+        .await
+        .unwrap_err();
+    let err_txt = format!("{err:?} {err}");
+    assert!(!err_txt.contains("s3cr3t-param") && !err_txt.contains("pw1"));
 }
