@@ -16,7 +16,20 @@ keywords = ["database", "sql", "studio"]
 name = "dbc_app"
 
 [dependencies]
+datagear.workspace = true
 datapack.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+ropey.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+tracing.workspace = true
+secrecy.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
