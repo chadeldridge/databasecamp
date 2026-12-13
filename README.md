@@ -9,7 +9,7 @@ A secure, open-source database studio for the terminal, with native Linux and ma
 | DataPack | `crates/datapack` | Core engine |
 | DataGear | `crates/datagear` | Extension API for drivers, dialects and cloud providers |
 
-**Status:** Phase 2a (database gears and sessions) is complete. DataGear defines the driver, connection, cancellation, TLS, and schema-tree traits, with `gear-postgres` (PostgreSQL) and `gear-mysql` (MySQL) implemented. DataPack provides the mode guard, connection profiles, credential storage, saved-scripts engine, SSH tunnels, and live `Session` management (mode-aware logins, `db_guard`, idle revert, and short-lived approved runs). The TUI, CLI, and GUI (`apps/dbc`, `apps/datascout`) follow next.
+**Status:** Phase 2a (database gears and sessions) and Phase 2b (application core, terminal UI, and `dbc` CLI) are complete. DataGear defines the driver, connection, cancellation, TLS, and schema-tree traits, with `gear-postgres` (PostgreSQL) and `gear-mysql` (MySQL) implemented. DataPack provides the mode guard, connection profiles, credential storage, saved-scripts engine, SSH tunnels, and live `Session` management (mode-aware logins, `db_guard`, idle revert, and short-lived approved runs). `dbc-app`, `dbc-tui`, and `apps/dbc` deliver the interactive terminal studio (connection list, schema tree, multi-tab non-modal SQL editor, result grid, cancel, and access-mode escalation with idle revert). Vim modal editing, the command palette and user `settings.toml`/`keymap.toml`, saved-scripts UI, DataScout (`apps/datascout`), and native GUIs follow next.
 
 Access modes (View, Edit, Manage, Admin), approvals, and `db_guard` are a best-effort application safeguard, not a database permission. See [SECURITY.md](SECURITY.md).
 
@@ -17,7 +17,7 @@ Supported databases: PostgreSQL and MySQL are ready; MongoDB, BigQuery, and Goog
 
 ## Connections and Sessions
 
-Connection profiles live in `connections.toml` and reference secrets in the OS keychain or encrypted vault rather than storing literal passwords:
+Connection profiles live in `connections.toml` — loaded by default from `~/.config/dbc/connections.toml` on Linux (`$XDG_CONFIG_HOME/dbc/connections.toml`) and `~/Library/Application Support/dbc/connections.toml` on macOS (via `datapack::config::default_profiles_path()`), or from `--profiles <PATH>` — and reference secrets in the OS keychain or encrypted vault rather than storing literal passwords:
 
 ```toml
 [[connection]]
@@ -53,6 +53,44 @@ auth = { kind = "agent" }
 
 - **PostgreSQL (`gear-postgres`)** verifies against the OS trust store via `rustls-platform-verifier` and supports TLS even over Unix sockets (using `tls_server_name` for SNI).
 - **MySQL (`gear-mysql`)** verifies against `webpki-roots` (built into `mysql_async` rustls TLS) and **refuses** non-`disabled` TLS over Unix sockets or SSH tunnels; set `tls = "disabled"` explicitly to rely on SSH tunnel encryption (never silently downgraded).
+
+## Usage
+
+Launch the terminal database studio with `dbc`:
+
+```sh
+dbc [--profiles <PATH>] [--settings <PATH>] [--keymap <PATH>] [CONNECTION]
+```
+
+- `--profiles <PATH>` — override the path to `connections.toml`.
+- `--settings <PATH>` — override the path to `settings.toml` (wired in Phase 2d).
+- `--keymap <PATH>` — override the path to `keymap.toml` (wired in Phase 2d).
+- `[CONNECTION]` — connect to the named profile automatically on startup.
+
+Logs are written only to `dbc.log` in the platform state/data directory (`~/.local/state/dbc/dbc.log` on Linux, `~/Library/Application Support/dbc/dbc.log` on macOS) and never to the terminal; set `DBC_LOG` to adjust the filter (default `info`). Access modes are an application safeguard, not a database permission.
+
+### Default Key Bindings
+
+| Context | Key | Action |
+|---|---|---|
+| Global | `F5` | Run whole editor buffer |
+| Global | `Ctrl+Enter` | Run selection or statement at cursor (prompts when multiple statements exist) |
+| Global | `F6` | Run highlighted selection |
+| Global | `F8` | Cancel running query |
+| Global | `F1` / `F2` / `F3` / `F4` | Focus Connections / Schema / Editor / Grid pane |
+| Global | `Alt+v` / `Alt+e` / `Alt+m` / `Alt+a` | Request `VIEW` / `EDIT` / `MANAGE` / `ADMIN` access mode |
+| Global | `Alt+d` | Disconnect active session |
+| Global | `Ctrl+t` / `Ctrl+w` / `Ctrl+Shift+t` | New / close / reopen closed editor tab |
+| Global | `Ctrl+q` | Quit (`Ctrl+c` copies inside the editor) |
+| Connections | `Up` / `Down`, `Enter` | Select profile, connect |
+| Schema | `Up` / `Down`, `Right` / `Enter`, `Left`, `Ctrl+r` / `r` | Navigate, expand, collapse, reload schema |
+| Editor | `Ctrl+Tab` / `Ctrl+PageDown`, `Ctrl+Shift+Tab` / `Ctrl+PageUp`, `Alt+1`..`Alt+8`, `Alt+9` | Next, previous, indexed, or last editor tab |
+| Editor (non-modal) | Arrows, `Ctrl+Left` / `Ctrl+Right`, `Home` / `End`, `Ctrl+Home` / `Ctrl+End`, `PageUp` / `PageDown`, `Shift`+motion | Move cursor or extend selection |
+| Editor (non-modal) | `Tab`, `Backspace`, `Delete`, `Ctrl+a`, `Ctrl+c` / `Ctrl+x` / `Ctrl+v`, `Ctrl+z`, `Ctrl+y` / `Ctrl+Shift+z` | Indent (4 spaces), delete, select all, copy/cut/paste, undo, redo |
+| Grid | Arrows, `PageUp` / `PageDown`, `Home` / `End` | Move cell cursor, page rows, jump to first/last column |
+| Grid | `Ctrl+Tab` / `Ctrl+PageDown`, `Ctrl+Shift+Tab` / `Ctrl+PageUp`, `Alt+1`..`Alt+8`, `Alt+9` | Next, previous, indexed, or last result tab |
+| Confirm overlay | `y` / `Enter`, `n` / `Esc` | Confirm or cancel mode escalation |
+| Run-choice overlay | `1` / `s`, `2` / `a`, `Up` / `Down` / `Tab` + `Enter`, `Esc` | Run single statement, run full sequence, or cancel |
 
 ## Building
 
