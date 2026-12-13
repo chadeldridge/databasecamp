@@ -1,14 +1,17 @@
-//! Classifies SQL statements with [`sqlparser`].
+//! Classifies SQL statements and splits statement byte spans with [`sqlparser`].
 //!
 //! Classification fails closed: anything that does not parse, or that this
-//! module does not recognise, is [`StatementKind::Unknown`].
+//! module does not recognise, is [`StatementKind::Unknown`]. Statement byte
+//! spans for editor execution are produced by [`split_spans`].
 
 pub use sqlparser;
 
 mod dialects;
 mod effects;
+pub mod spans;
 
 pub use dialects::SqlDialect;
+pub use spans::{StatementSpan, split_spans};
 
 use sqlparser::ast::{
     CopyTarget, CreateFunction, CreateFunctionBody, CreateProcedureBody, Expr, Ident, Statement,
