@@ -1,0 +1,111 @@
+[[case]]
+name = "l stops before newline"
+before = "a‸b\nc"
+keys = "5l"
+after = "a‸b\nc"
+nvim = "0.11"
+
+[[case]]
+name = "j keeps display column"
+before = "ab‸cd\nx\nabcd"
+keys = "2j"
+after = "abcd\nx\nab‸cd"
+nvim = "0.11"
+
+[[case]]
+name = "j on wide chars"
+before = "日‸本x\nabcd"
+keys = "j"
+after = "日本x\nab‸cd"
+nvim = "0.11"
+
+[[case]]
+name = "l over combining mark"
+before = "‸e\u0301x"
+keys = "l"
+after = "e\u0301‸x"
+nvim = "0.11"
+
+[[case]]
+name = "0 and ^"
+before = "  ab‸c"
+keys = "^"
+after = "  ‸abc"
+nvim = "0.11"
+
+[[case]]
+name = "$ with count"
+before = "‸ab\ncd\nef"
+keys = "2$"
+after = "ab\nc‸d\nef"
+nvim = "0.11"
+
+[[case]]
+name = "gg and G with count"
+before = "a\nb\n‸c"
+keys = "2G"
+after = "a\n‸b\nc"
+nvim = "0.11"
+
+[[case]]
+name = "G on single line"
+before = "‸abc"
+keys = "G"
+after = "‸abc"
+nvim = "0.11"
+
+[[case]]
+name = "w over punctuation"
+before = "‸foo.bar baz"
+keys = "w"
+after = "foo‸.bar baz"
+nvim = "0.11"
+
+[[case]]
+name = "W over punctuation"
+before = "‸foo.bar baz"
+keys = "W"
+after = "foo.bar ‸baz"
+nvim = "0.11"
+
+[[case]]
+name = "w across lines"
+before = "fo‸o\n  bar"
+keys = "w"
+after = "foo\n  ‸bar"
+nvim = "0.11"
+
+[[case]]
+name = "b and B"
+before = "foo.bar ba‸z"
+keys = "3b"
+after = "foo‸.bar baz"
+nvim = "0.11"
+
+[[case]]
+name = "e and E"
+before = "‸foo.bar baz"
+keys = "e"
+after = "fo‸o.bar baz"
+nvim = "0.11"
+
+[[case]]
+name = "100j clamps"
+before = "‸a\nb"
+keys = "100j"
+after = "a\n‸b"
+nvim = "0.11"
+
+[[case]]
+name = "G ignores trailing newline"
+before = "‸a\nb\n"
+keys = "G"
+after = "a\n‸b\n"
+nvim = "0.11"
+
+[[case]]
+name = "motions on empty buffer"
+before = "‸"
+keys = "wjG$"
+after = "‸"
+nvim = "0.11"

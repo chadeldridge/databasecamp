@@ -1,8 +1,10 @@
 //! Pure Vim modal editing state machine shared across all DataBaseCamp front ends.
 
 pub mod keys;
+pub mod motion;
 pub mod options;
 
+pub use motion::{Motion, MotionKind, Target};
 pub use options::{ClipboardPolicy, VimOptions};
 
 use crate::editor::{Buffer, Edit, EditorMsg};
@@ -46,10 +48,18 @@ pub enum VimOutcome {
     Unhandled,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PendingPrefix {
+    None,
+    G,
+}
+
 /// Mutable state for the pure Vim editing state machine.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct VimState {
     mode: VimMode,
+    count: Option<usize>,
+    prefix: PendingPrefix,
 }
 
 impl Default for VimState {
@@ -64,6 +74,8 @@ impl VimState {
     pub const fn new() -> Self {
         Self {
             mode: VimMode::Normal,
+            count: None,
+            prefix: PendingPrefix::None,
         }
     }
 
@@ -90,12 +102,19 @@ impl VimState {
     /// Exits Insert or Replace mode back to Normal, returning [`EditorMsg::EndUndoGroup`]
     /// when an insert-session undo group was open.
     pub fn leave_insert(&mut self) -> Option<Message> {
+        self.count = None;
+        self.prefix = PendingPrefix::None;
         if matches!(self.mode, VimMode::Insert | VimMode::Replace) {
             self.mode = VimMode::Normal;
             Some(Message::Editor(EditorMsg::EndUndoGroup))
         } else {
             None
         }
+    }
+
+    fn clear_pending(&mut self) {
+        self.count = None;
+        self.prefix = PendingPrefix::None;
     }
 }
 
@@ -134,7 +153,49 @@ const fn is_global_chord(key: Key) -> bool {
 
 fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
     if key.mods.ctrl {
+        vim.clear_pending();
         return Vec::new();
+    }
+    if vim.prefix == PendingPrefix::G {
+        vim.prefix = PendingPrefix::None;
+        let count = vim.count.take().unwrap_or(0);
+        return if key.code == KeyCode::Char('g') {
+            apply_motion(buf, Motion::FileStart, count)
+        } else {
+            Vec::new()
+        };
+    }
+    match key.code {
+        KeyCode::Char(d @ '1'..='9') => {
+            let digit = usize::from(d as u8 - b'0');
+            vim.count = Some(
+                vim.count
+                    .unwrap_or(0)
+                    .saturating_mul(10)
+                    .saturating_add(digit),
+            );
+            return Vec::new();
+        }
+        KeyCode::Char('0') => {
+            if let Some(c) = vim.count {
+                vim.count = Some(c.saturating_mul(10));
+                return Vec::new();
+            }
+            return apply_motion(buf, Motion::LineStart, 0);
+        }
+        KeyCode::Char('g') => {
+            vim.prefix = PendingPrefix::G;
+            return Vec::new();
+        }
+        KeyCode::Esc => {
+            vim.clear_pending();
+            return Vec::new();
+        }
+        _ => {}
+    }
+    let count = vim.count.take().unwrap_or(0);
+    if let Some(m) = normal_motion(key.code) {
+        return apply_motion(buf, m, count);
     }
     let cur = buf.cursor();
     let line = buf.char_to_line(cur);
@@ -175,6 +236,34 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
         }],
         _ => Vec::new(),
     }
+}
+
+const fn normal_motion(code: KeyCode) -> Option<Motion> {
+    match code {
+        KeyCode::Char('h') => Some(Motion::Left),
+        KeyCode::Char('j') => Some(Motion::Down),
+        KeyCode::Char('k') => Some(Motion::Up),
+        KeyCode::Char('l') => Some(Motion::Right),
+        KeyCode::Char('^') => Some(Motion::FirstNonBlank),
+        KeyCode::Char('$') => Some(Motion::LineEnd),
+        KeyCode::Char('G') => Some(Motion::FileEnd),
+        KeyCode::Char('w') => Some(Motion::WordFwd),
+        KeyCode::Char('b') => Some(Motion::WordBack),
+        KeyCode::Char('e') => Some(Motion::WordEnd),
+        KeyCode::Char('W') => Some(Motion::BigWordFwd),
+        KeyCode::Char('B') => Some(Motion::BigWordBack),
+        KeyCode::Char('E') => Some(Motion::BigWordEnd),
+        _ => None,
+    }
+}
+
+fn apply_motion(buf: &Buffer, m: Motion, count: usize) -> Vec<Message> {
+    motion::apply(m, buf, buf.cursor(), count, buf.goal_col()).map_or_else(Vec::new, |t| {
+        vec![Message::Editor(EditorMsg::MoveTo {
+            cursor: t.cursor,
+            desired_col: t.desired_col,
+        })]
+    })
 }
 
 fn enter(vim: &mut VimState, mode: VimMode, msgs: Vec<Message>) -> Vec<Message> {
@@ -291,7 +380,14 @@ mod tests {
     #[test]
     fn mode_labels() {
         for (mode, label) in ALL_MODES {
-            assert_eq!((VimState { mode }).mode_label(), label);
+            assert_eq!(
+                (VimState {
+                    mode,
+                    ..VimState::new()
+                })
+                .mode_label(),
+                label
+            );
         }
     }
 
@@ -327,7 +423,10 @@ mod tests {
                 .split_whitespace()
                 .chain(extra.iter().map(String::as_str))
             {
-                let mut vim = VimState { mode };
+                let mut vim = VimState {
+                    mode,
+                    ..VimState::new()
+                };
                 let key = Key::parse(spec).expect("valid chord");
                 assert!(
                     matches!(handle(&mut vim, &buf, key, &opts), VimOutcome::Unhandled),

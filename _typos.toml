@@ -1,5 +1,5 @@
 [files]
-extend-exclude = ["target/", "*.lock", "LICENSE-*"]
+extend-exclude = ["target/", "*.lock", "LICENSE-*", "crates/dbc-app/tests/vim/"]
 
 [default.extend-words]
 # Deliberately misspelt keyword in the SQL classifier's parse-error tests.
