@@ -2,10 +2,14 @@
 
 pub mod keys;
 pub mod motion;
+pub mod operator;
 pub mod options;
+pub mod registers;
 
 pub use motion::{FindKind, Motion, MotionKind, Target};
+pub use operator::{OpRange, Operator};
 pub use options::{ClipboardPolicy, VimOptions};
+pub use registers::{Register, RegisterKind, Registers};
 
 use crate::editor::{Buffer, Edit, EditorMsg};
 use crate::input::{Key, KeyCode};
@@ -55,13 +59,21 @@ enum PendingPrefix {
     Find(FindKind),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct PendingOp {
+    op: Operator,
+    op_count: Option<usize>,
+}
+
 /// Mutable state for the pure Vim editing state machine.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct VimState {
     mode: VimMode,
     count: Option<usize>,
     prefix: PendingPrefix,
+    pending_op: Option<PendingOp>,
     last_find: Option<(FindKind, char)>,
+    registers: Registers,
 }
 
 impl Default for VimState {
@@ -78,7 +90,9 @@ impl VimState {
             mode: VimMode::Normal,
             count: None,
             prefix: PendingPrefix::None,
+            pending_op: None,
             last_find: None,
+            registers: Registers::new(),
         }
     }
 
@@ -86,6 +100,17 @@ impl VimState {
     #[must_use]
     pub const fn last_find(&self) -> Option<(FindKind, char)> {
         self.last_find
+    }
+
+    /// Returns a shared reference to the Vim register bank.
+    #[must_use]
+    pub const fn registers(&self) -> &Registers {
+        &self.registers
+    }
+
+    /// Returns a mutable reference to the Vim register bank.
+    pub const fn registers_mut(&mut self) -> &mut Registers {
+        &mut self.registers
     }
 
     /// Returns the currently active [`VimMode`].
@@ -124,6 +149,7 @@ impl VimState {
     fn clear_pending(&mut self) {
         self.count = None;
         self.prefix = PendingPrefix::None;
+        self.pending_op = None;
     }
 }
 
@@ -136,10 +162,10 @@ pub fn handle(vim: &mut VimState, buf: &Buffer, key: Key, _opts: &VimOptions) ->
         return VimOutcome::Unhandled;
     }
     let msgs = match vim.mode {
-        VimMode::Normal => handle_normal(vim, buf, key),
+        VimMode::Normal | VimMode::OperatorPending => handle_normal(vim, buf, key),
         VimMode::Insert => handle_insert(vim, buf, key, false),
         VimMode::Replace => handle_insert(vim, buf, key, true),
-        VimMode::Visual(_) | VimMode::OperatorPending => Vec::new(),
+        VimMode::Visual(_) => Vec::new(),
     };
     VimOutcome::Handled(msgs)
 }
@@ -162,28 +188,32 @@ const fn is_global_chord(key: Key) -> bool {
 
 fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
     if key.mods.ctrl {
-        vim.clear_pending();
-        return Vec::new();
+        let count = vim.count.take().unwrap_or(1).max(1);
+        let in_op = vim.pending_op.is_some();
+        let _ = cancel_op(vim);
+        return if !in_op && key.code == KeyCode::Char('r') {
+            vec![Message::Editor(EditorMsg::Redo(count))]
+        } else {
+            Vec::new()
+        };
     }
     match vim.prefix {
         PendingPrefix::G => {
             vim.prefix = PendingPrefix::None;
-            let count = vim.count.take().unwrap_or(0);
             return if key.code == KeyCode::Char('g') {
-                apply_motion(buf, Motion::FileStart, count)
+                finish_motion(vim, buf, Motion::FileStart)
             } else {
-                Vec::new()
+                cancel_op(vim)
             };
         }
         PendingPrefix::Find(kind) => {
             vim.prefix = PendingPrefix::None;
-            let count = vim.count.take().unwrap_or(0);
             return match key.code {
                 KeyCode::Char(ch) if !ch.is_control() => {
                     vim.last_find = Some((kind, ch));
-                    apply_find_motion(buf, kind, ch, count, false)
+                    finish_find(vim, buf, kind, ch, false)
                 }
-                _ => Vec::new(),
+                _ => cancel_op(vim),
             };
         }
         PendingPrefix::None => {}
@@ -204,7 +234,7 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
                 vim.count = Some(c.saturating_mul(10));
                 return Vec::new();
             }
-            return apply_motion(buf, Motion::LineStart, 0);
+            return finish_motion(vim, buf, Motion::LineStart);
         }
         KeyCode::Char('g') => {
             vim.prefix = PendingPrefix::G;
@@ -214,24 +244,57 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
         KeyCode::Char('F') => return set_find_prefix(vim, FindKind::Back),
         KeyCode::Char('t') => return set_find_prefix(vim, FindKind::TillFwd),
         KeyCode::Char('T') => return set_find_prefix(vim, FindKind::TillBack),
-        KeyCode::Esc => {
-            vim.clear_pending();
-            return Vec::new();
-        }
+        KeyCode::Esc => return cancel_op(vim),
         _ => {}
     }
-    let count = vim.count.take().unwrap_or(0);
+    if let Some(op) = operator_for_key(key.code) {
+        return handle_op_key(vim, buf, op);
+    }
     match key.code {
-        KeyCode::Char(';') => vim.last_find.map_or_else(Vec::new, |(kind, ch)| {
-            apply_find_motion(buf, kind, ch, count, true)
-        }),
-        KeyCode::Char(',') => vim.last_find.map_or_else(Vec::new, |(kind, ch)| {
-            apply_find_motion(buf, kind.reverse(), ch, count, true)
-        }),
-        code => normal_motion(code).map_or_else(
-            || handle_normal_mode_entry(vim, buf, code),
-            |m| apply_motion(buf, m, count),
-        ),
+        KeyCode::Char(';' | ',') => {
+            let Some((k, ch)) = vim.last_find else {
+                return cancel_op(vim);
+            };
+            let kind = if key.code == KeyCode::Char(',') {
+                k.reverse()
+            } else {
+                k
+            };
+            finish_find(vim, buf, kind, ch, true)
+        }
+        code => {
+            if let Some(m) = normal_motion(code) {
+                finish_motion(vim, buf, m)
+            } else if vim.pending_op.is_some() {
+                cancel_op(vim)
+            } else {
+                handle_normal_mode_entry(vim, buf, code)
+            }
+        }
+    }
+}
+
+fn handle_op_key(vim: &mut VimState, buf: &Buffer, op: Operator) -> Vec<Message> {
+    match vim.pending_op {
+        Some(p) if p.op == op => {
+            let n = combine_counts(p.op_count, vim.count.take()).max(1);
+            let line = buf.char_to_line(buf.cursor());
+            finish_op(
+                vim,
+                op,
+                Some(operator::line_range(buf, line, line.saturating_add(n - 1))),
+                buf,
+            )
+        }
+        Some(_) => cancel_op(vim),
+        None => {
+            vim.pending_op = Some(PendingOp {
+                op,
+                op_count: vim.count.take(),
+            });
+            vim.mode = VimMode::OperatorPending;
+            Vec::new()
+        }
     }
 }
 
@@ -240,13 +303,81 @@ fn set_find_prefix(vim: &mut VimState, kind: FindKind) -> Vec<Message> {
     Vec::new()
 }
 
+const fn operator_for_key(code: KeyCode) -> Option<Operator> {
+    match code {
+        KeyCode::Char('d') => Some(Operator::Delete),
+        KeyCode::Char('c') => Some(Operator::Change),
+        KeyCode::Char('y') => Some(Operator::Yank),
+        _ => None,
+    }
+}
+
+fn combine_counts(op: Option<usize>, mc: Option<usize>) -> usize {
+    op.zip(mc)
+        .map(|(a, b)| a.saturating_mul(b))
+        .or(op)
+        .or(mc)
+        .unwrap_or(0)
+}
+
+fn cancel_op(vim: &mut VimState) -> Vec<Message> {
+    vim.clear_pending();
+    vim.mode = VimMode::Normal;
+    Vec::new()
+}
+
+fn finish_motion(vim: &mut VimState, buf: &Buffer, m: Motion) -> Vec<Message> {
+    let mc = vim.count.take();
+    let Some(p) = vim.pending_op else {
+        return apply_motion(buf, m, mc.unwrap_or(0));
+    };
+    let r = operator::motion_target(p.op, m, buf, combine_counts(p.op_count, mc))
+        .map(|t| operator::range_for(&t, buf.cursor(), buf));
+    finish_op(vim, p.op, r, buf)
+}
+
+fn finish_find(
+    vim: &mut VimState,
+    buf: &Buffer,
+    k: FindKind,
+    ch: char,
+    skip: bool,
+) -> Vec<Message> {
+    let mc = vim.count.take();
+    let Some(p) = vim.pending_op else {
+        return apply_find_motion(buf, k, ch, mc.unwrap_or(0), skip);
+    };
+    let n = combine_counts(p.op_count, mc);
+    let r = motion::apply_find(k, ch, buf, buf.cursor(), n, skip)
+        .map(|t| operator::range_for(&t, buf.cursor(), buf));
+    finish_op(vim, p.op, r, buf)
+}
+
+fn finish_op(vim: &mut VimState, op: Operator, r: Option<OpRange>, buf: &Buffer) -> Vec<Message> {
+    let Some(r) = r else { return cancel_op(vim) };
+    vim.clear_pending();
+    let (msgs, enter_insert) = operator::apply_op(op, &r, buf, '"');
+    vim.mode = if enter_insert {
+        VimMode::Insert
+    } else {
+        VimMode::Normal
+    };
+    msgs
+}
+
 fn handle_normal_mode_entry(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec<Message> {
+    let count = vim.count.take().unwrap_or(0);
     let cur = buf.cursor();
     let line = buf.char_to_line(cur);
     let line_start = buf.line_to_char(line);
     let line_end = line_start + buf.line_len(line);
     let begin = Message::Editor(EditorMsg::BeginUndoGroup);
     match code {
+        KeyCode::Char('x' | 'X') => operator::apply_x(buf, count, code == KeyCode::Char('x'), '"'),
+        KeyCode::Char('p' | 'P') => vim.registers.get('"').map_or_else(Vec::new, |r| {
+            operator::apply_put(buf, r, count, code == KeyCode::Char('P'))
+        }),
+        KeyCode::Char('u') => vec![Message::Editor(EditorMsg::Undo(count.max(1)))],
         KeyCode::Char('i') => enter(vim, VimMode::Insert, vec![begin]),
         KeyCode::Char('a') => {
             let mut msgs = vec![begin];
@@ -386,14 +517,14 @@ fn first_non_blank(buf: &Buffer, line: usize) -> usize {
         .map_or(start + len, |off| start + off)
 }
 
-const fn move_to(cursor: usize) -> Message {
+pub(crate) const fn move_to(cursor: usize) -> Message {
     Message::Editor(EditorMsg::MoveTo {
         cursor,
         desired_col: None,
     })
 }
 
-const fn edit(range: std::ops::Range<usize>, text: String) -> Message {
+pub(crate) const fn edit(range: std::ops::Range<usize>, text: String) -> Message {
     Message::Editor(EditorMsg::Edit(Edit { range, text }))
 }
 

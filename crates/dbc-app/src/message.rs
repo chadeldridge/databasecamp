@@ -9,6 +9,7 @@ use crate::editor::{EditorMsg, EditorTabsMsg};
 use crate::grid::GridMotion;
 use crate::input::Key;
 use crate::state::{ConnInfo, Focus, RunChoice};
+use crate::vim::registers::RegisterKind;
 
 /// Why a session's access mode changed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -147,4 +148,13 @@ pub enum Message {
     },
     /// Display an informational message in the status line.
     SetStatus(String),
+    /// Store yanked or deleted text in a Vim register.
+    Yank {
+        /// Yanked text content.
+        text: String,
+        /// Charwise, linewise, or blockwise paste geometry.
+        kind: RegisterKind,
+        /// Target register name (`"` for unnamed, `a`–`z`/`A`–`Z`, `+`).
+        register: char,
+    },
 }

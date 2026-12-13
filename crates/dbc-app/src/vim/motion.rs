@@ -272,6 +272,55 @@ fn repeat(mut pos: usize, n: usize, step: impl Fn(usize) -> usize) -> usize {
     pos
 }
 
+/// Clamps `pos` to a valid Normal-mode grapheme position on `line`.
+pub(crate) fn clamp_normal_cursor(buf: &Buffer, line: usize, pos: usize) -> usize {
+    pos.clamp(buf.line_to_char(line), last_grapheme(buf, line))
+}
+
+/// Returns the character offset of the first non-blank on `line` (clamped for Normal mode).
+pub(crate) fn first_non_blank_offset(buf: &Buffer, line: usize) -> usize {
+    first_non_blank(buf, line) - buf.line_to_char(line)
+}
+
+/// Computes the operator target for `w`/`W` (`for_change = true` acts like `ce`/`cE` on non-blank).
+pub(crate) fn word_op_target(
+    buf: &Buffer,
+    from: usize,
+    count: usize,
+    big: bool,
+    for_change: bool,
+) -> Target {
+    let (mut pos, n) = (from.min(buf.len_chars()), count.max(1));
+    if for_change
+        && let Some(ch) = buf.char_at(pos)
+        && !ch.is_whitespace()
+    {
+        let (limit, cls) = (effective_end(buf), char_class(ch, big));
+        while let next = buf.next_grapheme(pos)
+            && next < limit
+            && buf.char_at(next).is_some_and(|c| char_class(c, big) == cls)
+        {
+            pos = next;
+        }
+        return plain(
+            repeat(pos, n - 1, |p| word_end(buf, p, big)),
+            MotionKind::Inclusive,
+        );
+    }
+    pos = repeat(pos, n - 1, |p| word_fwd(buf, p, big));
+    let line = buf.char_to_line(pos);
+    let line_end = buf.line_to_char(line) + buf.line_len(line);
+    let cls = buf.char_at(pos).map_or(0, |c| char_class(c, big));
+    while cls != 0 && pos < line_end && buf.char_at(pos).is_some_and(|c| char_class(c, big) == cls)
+    {
+        pos = buf.next_grapheme(pos);
+    }
+    while pos < line_end && buf.char_at(pos).is_some_and(|c| matches!(c, ' ' | '\t')) {
+        pos = buf.next_grapheme(pos);
+    }
+    plain(pos, MotionKind::Exclusive)
+}
+
 /// Returns the last grapheme start on `line` (or line start if the line is empty).
 pub(crate) fn last_grapheme(buf: &Buffer, line: usize) -> usize {
     let start = buf.line_to_char(line);
