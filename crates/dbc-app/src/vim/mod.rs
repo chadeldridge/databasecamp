@@ -5,11 +5,13 @@ pub mod motion;
 pub mod operator;
 pub mod options;
 pub mod registers;
+pub mod textobj;
 
 pub use motion::{FindKind, Motion, MotionKind, Target};
 pub use operator::{OpRange, Operator};
 pub use options::{ClipboardPolicy, VimOptions};
 pub use registers::{Register, RegisterKind, Registers};
+pub use textobj::TextObject;
 
 use crate::editor::{Buffer, Edit, EditorMsg};
 use crate::input::{Key, KeyCode};
@@ -58,6 +60,7 @@ enum PendingPrefix {
     G,
     Find(FindKind),
     Replace,
+    TextObj(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -227,6 +230,10 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key) -> Vec<Message> {
         KeyCode::Char('F') => return set_find_prefix(vim, FindKind::Back),
         KeyCode::Char('t') => return set_find_prefix(vim, FindKind::TillFwd),
         KeyCode::Char('T') => return set_find_prefix(vim, FindKind::TillBack),
+        KeyCode::Char('i' | 'a') if vim.pending_op.is_some() => {
+            vim.prefix = PendingPrefix::TextObj(key.code == KeyCode::Char('a'));
+            return Vec::new();
+        }
         KeyCode::Esc => return cancel_op(vim),
         _ => {}
     }
@@ -280,6 +287,13 @@ fn handle_pending_prefix(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec
             match code {
                 KeyCode::Char(ch) if !ch.is_control() => operator::apply_replace(buf, count, ch),
                 _ => Vec::new(),
+            }
+        }
+        PendingPrefix::TextObj(around) => {
+            if let Some(obj) = textobj_for_key(code, around) {
+                finish_textobj(vim, buf, obj)
+            } else {
+                cancel_op(vim)
             }
         }
         PendingPrefix::None => Vec::new(),
@@ -396,6 +410,39 @@ fn finish_op(vim: &mut VimState, op: Operator, r: Option<OpRange>, buf: &Buffer)
     } else {
         VimMode::Normal
     };
+    msgs
+}
+
+const fn textobj_for_key(code: KeyCode, around: bool) -> Option<TextObject> {
+    match code {
+        KeyCode::Char('w') => Some(TextObject::Word { around }),
+        KeyCode::Char(ch @ ('"' | '\'')) => Some(TextObject::Quote { ch, around }),
+        KeyCode::Char('(' | ')' | 'b') => Some(TextObject::Paren { around }),
+        KeyCode::Char('p') => Some(TextObject::Paragraph { around }),
+        _ => None,
+    }
+}
+
+fn finish_textobj(vim: &mut VimState, buf: &Buffer, obj: TextObject) -> Vec<Message> {
+    let mc = vim.count.take();
+    let Some(p) = vim.pending_op else {
+        return cancel_op(vim);
+    };
+    let Some(r) = textobj::select(obj, buf, buf.cursor(), combine_counts(p.op_count, mc)) else {
+        return cancel_op(vim);
+    };
+    let (cur, start) = (buf.cursor(), r.range.start);
+    let move_start = start != cur
+        && ((p.op == Operator::Change && r.range.is_empty())
+            || (p.op == Operator::Yank
+                && (!r.range.is_empty() || r.kind == RegisterKind::Linewise)));
+    let mut msgs = finish_op(vim, p.op, Some(r), buf);
+    let moved = msgs
+        .iter()
+        .any(|m| matches!(m, Message::Editor(EditorMsg::MoveTo { .. })));
+    if move_start && !moved {
+        msgs.push(move_to(start));
+    }
     msgs
 }
 
