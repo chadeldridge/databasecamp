@@ -1,0 +1,73 @@
+//! SQL editor pane renderer (tab bar, line-number gutter, selection, wide-char cursor).
+
+use dbc_app::{OverlayKind, State, editor::Selection};
+use ratatui::Frame;
+use ratatui::layout::{Constraint as C, Layout, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthChar;
+
+use crate::{panes, theme};
+
+pub fn render(state: &State, frame: &mut Frame, area: Rect, focused: bool) {
+    let Some(inner) = panes::pane_inner(" Editor ", focused, frame, area) else {
+        return;
+    };
+    let [tab_r, body] = Layout::vertical([C::Length(1), C::Min(0)]).areas(inner);
+    let titles = state.editor.tabs.iter().map(|t| t.title.as_str());
+    panes::render_tabs(titles, state.editor.active, frame, tab_r);
+    if body.is_empty() {
+        return;
+    }
+    let ed = state.editor.current();
+    let buf = &ed.buffer;
+    let total = buf.line_count();
+    let d = total.to_string().len().max(2);
+    let gw = u16::try_from(d + 1).unwrap_or(u16::MAX);
+    let (cl, _) = buf.line_col(buf.cursor());
+    let cd = buf.display_col(buf.cursor());
+    let bh = usize::from(body.height);
+    let sr = ed.scroll.0.clamp((cl + 1).saturating_sub(bh), cl);
+    let tw = usize::from(body.width.saturating_sub(gw));
+    let sc = if tw == 0 {
+        0
+    } else {
+        ed.scroll.1.clamp((cd + 1).saturating_sub(tw), cd)
+    };
+    let sel = buf
+        .selection()
+        .map(Selection::range)
+        .filter(|r| !r.is_empty());
+    let style = |s| if s { theme::SELECTION } else { theme::CANVAS };
+    let mut lines = Vec::with_capacity(bh);
+    for i in sr..(sr + bh).min(total) {
+        let mut sp = vec![Span::styled(format!("{:>d$} ", i + 1), theme::LINE_NUM)];
+        let (start, mut disp, mut run, mut cur) = (buf.line_to_char(i), 0, String::new(), None);
+        for (off, ch) in buf.line_text(i).chars().enumerate() {
+            disp += ch.width().unwrap_or(0);
+            if disp <= sc {
+                continue;
+            }
+            let s = sel.as_ref().is_some_and(|r| r.contains(&(start + off)));
+            if cur != Some(s) {
+                if let Some(p) = cur {
+                    sp.push(Span::styled(std::mem::take(&mut run), style(p)));
+                }
+                cur = Some(s);
+            }
+            run.push(ch);
+        }
+        if let Some(p) = cur {
+            sp.push(Span::styled(run, style(p)));
+        }
+        lines.push(Line::from(sp));
+    }
+    frame.render_widget(Paragraph::new(lines).style(theme::CANVAS), body);
+    if focused && state.overlay_kind() == OverlayKind::None && cl >= sr && cd >= sc {
+        let cx = body.x + gw + u16::try_from(cd - sc).unwrap_or(u16::MAX);
+        let cy = body.y + u16::try_from(cl - sr).unwrap_or(u16::MAX);
+        if cx < body.right() && cy < body.bottom() {
+            frame.set_cursor_position((cx, cy));
+        }
+    }
+}

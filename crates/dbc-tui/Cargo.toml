@@ -17,6 +17,14 @@ name = "dbc_tui"
 
 [dependencies]
 dbc-app.workspace = true
+datagear.workspace = true
+datapack.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
 
 [lints]
 workspace = true
