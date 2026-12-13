@@ -1,0 +1,140 @@
+[[case]]
+name = "diw deletes word under cursor"
+before = "foo b‸ar baz"
+keys = "diw"
+after = "foo ‸ baz"
+register = { name = "\"", text = "bar", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "diw on whitespace run deletes whitespace"
+before = "foo ‸  bar"
+keys = "diw"
+after = "foo‸bar"
+register = { name = "\"", text = "   ", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "diw respects combining graphemes"
+before = "a e\u0301‸x b"
+keys = "diw"
+after = "a ‸ b"
+register = { name = "\"", text = "e\u0301x", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "daw deletes word and trailing space"
+before = "foo b‸ar baz"
+keys = "daw"
+after = "foo ‸baz"
+register = { name = "\"", text = "bar ", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "daw at line end deletes leading space"
+before = "one b‸ar"
+keys = "daw"
+after = "on‸e"
+register = { name = "\"", text = " bar", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "ciw replaces word under cursor"
+before = "foo b‸ar baz"
+keys = "ciwX<Esc>"
+after = "foo ‸X baz"
+register = { name = "\"", text = "bar", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "di double-quote deletes inside quotes"
+before = "say \"he‸llo\"!"
+keys = "di\""
+after = "say \"‸\"!"
+register = { name = "\"", text = "hello", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "di double-quote searches forward before first quote"
+before = "‸say \"hello\""
+keys = "di\""
+after = "say \"‸\""
+register = { name = "\"", text = "hello", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "da double-quote includes quotes and trailing whitespace"
+before = "foo \"b‸ar\" baz"
+keys = "da\""
+after = "foo ‸baz"
+register = { name = "\"", text = "\"bar\" ", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "ci single-quote replaces inside single quotes"
+before = "say 'he‸llo'"
+keys = "ci'hi<Esc>"
+after = "say 'h‸i'"
+register = { name = "\"", text = "hello", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "ci double-quote with one quote fails and stays normal"
+before = "foo \"b‸ar"
+keys = "ci\""
+after = "foo \"b‸ar"
+mode = "normal"
+nvim = "0.11"
+[[case]]
+name = "di paren deletes across lines"
+before = "f(a\n‸b\nc)"
+keys = "di("
+after = "f(‸)"
+register = { name = "\"", text = "a\nb\nc", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "da paren deletes enclosing parens across lines"
+before = "f(a\n‸b)x"
+keys = "da("
+after = "f‸x"
+register = { name = "\"", text = "(a\nb)", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "2di paren selects outer pair"
+before = "(outer (in‸ner) tail)"
+keys = "2di("
+after = "(‸)"
+register = { name = "\"", text = "outer (inner) tail", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "di and ci paren outside parentheses fail and stay normal"
+before = "foo ‸bar\n(baz)"
+keys = "di(ci("
+after = "foo ‸bar\n(baz)"
+mode = "normal"
+nvim = "0.11"
+[[case]]
+name = "dip deletes non-blank paragraph"
+before = "a\n‸b\n\nc"
+keys = "dip"
+after = "‸\nc"
+register = { name = "\"", text = "a\nb\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "dip deletes blank-line run including whitespace-only line"
+before = "a\n‸ \n\nb"
+keys = "dip"
+after = "a\n‸b"
+register = { name = "\"", text = " \n\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "dap includes following blank lines"
+before = "a\n‸b\n \n\nc"
+keys = "dap"
+after = "‸c"
+register = { name = "\"", text = "a\nb\n \n\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "yip yanks paragraph linewise"
+before = "a\n‸b\n\nc"
+keys = "yip"
+after = "‸a\nb\n\nc"
+register = { name = "\"", text = "a\nb\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "text objects on empty buffer and Esc cancel are no-ops"
+before = "‸"
+keys = "diwci\"di(dipdi<Esc>"
+after = "‸"
+mode = "normal"
+nvim = "0.11"
