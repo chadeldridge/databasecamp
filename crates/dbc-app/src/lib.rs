@@ -1,11 +1,13 @@
 //! Headless application core shared by all DataBaseCamp front ends.
 
+pub mod connections;
 pub mod editor;
 pub mod effect;
 pub mod input;
 pub mod keymap;
 pub mod message;
 pub mod runtime;
+pub mod schema;
 pub mod state;
 pub mod theme;
 pub mod update;

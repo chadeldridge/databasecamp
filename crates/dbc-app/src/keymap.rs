@@ -6,7 +6,7 @@ use datagear::AccessMode;
 
 use crate::editor::{EditorMsg, EditorTabsMsg, Motion};
 use crate::input::{Key, KeyCode};
-use crate::message::Message;
+use crate::message::{ListMsg, Message, TreeMsg};
 use crate::state::{Focus, OverlayKind, RunChoice};
 use crate::vim;
 
@@ -165,6 +165,12 @@ pub fn default_message(id: &CommandId, args: &Args) -> Option<Message> {
         ("prev-tab", _) => Some(M::Tabs(T::Prev)),
         ("select-tab", Some(s)) => Some(M::Tabs(T::Select(s.parse().ok()?))),
         ("select-last-tab", _) => Some(M::Tabs(T::SelectLast)),
+        ("list-move", Some(s)) => Some(M::Connections(ListMsg::Move(s.parse().ok()?))),
+        ("list-activate", _) => Some(M::Connections(ListMsg::Activate)),
+        ("tree-move", Some(s)) => Some(M::Schema(TreeMsg::Move(s.parse().ok()?))),
+        ("tree-expand", _) => Some(M::Schema(TreeMsg::Expand)),
+        ("tree-collapse", _) => Some(M::Schema(TreeMsg::Collapse)),
+        ("tree-toggle", _) => Some(M::Schema(TreeMsg::Toggle)),
         ("reload-schema", _) => Some(M::LoadSchema),
         ("confirm-yes", _) => Some(M::ConfirmYes),
         ("confirm-no", _) => Some(M::ConfirmNo),

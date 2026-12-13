@@ -8,6 +8,7 @@ use dbc_app::keymap::{
     Binding, CommandId, Context, ContextPredicate, KEY_SEQUENCE_TIMEOUT, Keymap, Resolution,
     default_message, editor_key,
 };
+use dbc_app::message::{ListMsg, TreeMsg};
 use dbc_app::vim::{VimMode, VisualKind};
 use dbc_app::{
     ConfirmState, Effect, Focus, Message, Overlay, OverlayKind, RunChoice, RunChoiceState, State,
@@ -296,7 +297,25 @@ fn default_message_and_vim_types() {
     ok("run-choice-sequence", "", |m| {
         matches!(m, M::ConfirmRunChoice(R::Sequence))
     });
-    assert!(default_message(&CommandId("list-activate"), &Vec::new()).is_none());
+    ok("list-move", "1", |m| {
+        matches!(m, M::Connections(ListMsg::Move(1)))
+    });
+    ok("list-activate", "", |m| {
+        matches!(m, M::Connections(ListMsg::Activate))
+    });
+    ok("tree-move", "-1", |m| {
+        matches!(m, M::Schema(TreeMsg::Move(-1)))
+    });
+    ok("tree-expand", "", |m| {
+        matches!(m, M::Schema(TreeMsg::Expand))
+    });
+    ok("tree-collapse", "", |m| {
+        matches!(m, M::Schema(TreeMsg::Collapse))
+    });
+    ok("tree-toggle", "", |m| {
+        matches!(m, M::Schema(TreeMsg::Toggle))
+    });
+    assert!(default_message(&CommandId("unknown-command"), &Vec::new()).is_none());
     assert_eq!(
         Some(VimMode::Visual(VisualKind::Line)),
         Some(VimMode::Visual(VisualKind::Line))
