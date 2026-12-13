@@ -2,6 +2,32 @@
 
 use crate::editor::Buffer;
 
+/// Kind of character-find motion recorded for `;` and `,` repetition.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum FindKind {
+    /// Forward onto match (`f`).
+    Fwd,
+    /// Backward onto match (`F`).
+    Back,
+    /// Forward up to one grapheme before match (`t`).
+    TillFwd,
+    /// Backward up to one grapheme after match (`T`).
+    TillBack,
+}
+
+impl FindKind {
+    /// Returns the reversed direction of this find kind (used by `,`).
+    #[must_use]
+    pub const fn reverse(self) -> Self {
+        match self {
+            Self::Fwd => Self::Back,
+            Self::Back => Self::Fwd,
+            Self::TillFwd => Self::TillBack,
+            Self::TillBack => Self::TillFwd,
+        }
+    }
+}
+
 /// Cursor motion supported by the Vim engine.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Motion {
@@ -35,6 +61,24 @@ pub enum Motion {
     BigWordBack,
     /// Move forward to the end of the current or next whitespace-delimited WORD (`E`).
     BigWordEnd,
+    /// Find `char` forward on the current line (`f`).
+    FindFwd(char),
+    /// Find `char` backward on the current line (`F`).
+    FindBack(char),
+    /// Move before `char` forward on the current line (`t`).
+    TillFwd(char),
+    /// Move after `char` backward on the current line (`T`).
+    TillBack(char),
+    /// Repeat the last character find in the same direction (`;`).
+    RepeatFind,
+    /// Repeat the last character find in the opposite direction (`,`).
+    RepeatFindRev,
+    /// Jump to the matching bracket pair (`%`).
+    MatchPair,
+    /// Move forward to the next empty line (`}`).
+    ParagraphFwd,
+    /// Move backward to the previous empty line (`{`).
+    ParagraphBack,
 }
 
 /// How an operator interprets the range between the start cursor and [`Target::cursor`].
@@ -128,8 +172,85 @@ pub fn apply(
             repeat(from, n, |p| word_end(buf, p, true)),
             MotionKind::Inclusive,
         ),
+        Motion::FindFwd(ch) => return apply_find(FindKind::Fwd, ch, buf, from, n, false),
+        Motion::FindBack(ch) => return apply_find(FindKind::Back, ch, buf, from, n, false),
+        Motion::TillFwd(ch) => return apply_find(FindKind::TillFwd, ch, buf, from, n, false),
+        Motion::TillBack(ch) => return apply_find(FindKind::TillBack, ch, buf, from, n, false),
+        Motion::RepeatFind | Motion::RepeatFindRev => return None,
+        Motion::MatchPair => return match_pair(buf, from),
+        Motion::ParagraphFwd => plain(
+            repeat(from, n, |p| paragraph_fwd(buf, p)),
+            MotionKind::Exclusive,
+        ),
+        Motion::ParagraphBack => plain(
+            repeat(from, n, |p| paragraph_back(buf, p)),
+            MotionKind::Exclusive,
+        ),
     };
     Some(target)
+}
+
+/// Applies a character-find motion on the current line.
+///
+/// When `skip_adjacent` is `true` (used for `;`/`,` repeats), `t`/`T` skip an immediate
+/// adjacent match so repetition advances instead of stalling on the current position.
+#[must_use]
+pub fn apply_find(
+    kind: FindKind,
+    ch: char,
+    buf: &Buffer,
+    from: usize,
+    count: usize,
+    skip_adjacent: bool,
+) -> Option<Target> {
+    let from = from.min(buf.len_chars());
+    let n = count.max(1);
+    let line = buf.char_to_line(from);
+    let line_start = buf.line_to_char(line);
+    let line_end = line_start + buf.line_len(line);
+    match kind {
+        FindKind::Fwd | FindKind::TillFwd => {
+            let till = kind == FindKind::TillFwd;
+            let mut pos = buf.next_grapheme(from);
+            if till && skip_adjacent && pos < line_end && buf.char_at(pos) == Some(ch) {
+                pos = buf.next_grapheme(pos);
+            }
+            let mut found = 0;
+            while pos < line_end {
+                if buf.char_at(pos) == Some(ch) {
+                    found += 1;
+                    if found == n {
+                        let cursor = if till { buf.prev_grapheme(pos) } else { pos };
+                        return Some(plain(cursor, MotionKind::Inclusive));
+                    }
+                }
+                pos = buf.next_grapheme(pos);
+            }
+            None
+        }
+        FindKind::Back | FindKind::TillBack => {
+            let till = kind == FindKind::TillBack;
+            let mut pos = from;
+            if till && skip_adjacent && pos > line_start {
+                let prev = buf.prev_grapheme(pos);
+                if buf.char_at(prev) == Some(ch) {
+                    pos = prev;
+                }
+            }
+            let mut found = 0;
+            while pos > line_start {
+                pos = buf.prev_grapheme(pos);
+                if buf.char_at(pos) == Some(ch) {
+                    found += 1;
+                    if found == n {
+                        let cursor = if till { buf.next_grapheme(pos) } else { pos };
+                        return Some(plain(cursor, MotionKind::Exclusive));
+                    }
+                }
+            }
+            None
+        }
+    }
 }
 
 const fn plain(cursor: usize, kind: MotionKind) -> Target {
@@ -326,6 +447,92 @@ fn word_end(buf: &Buffer, from: usize, big: bool) -> usize {
             return pos;
         }
     }
+}
+
+const fn bracket_pair(c: char) -> Option<(char, bool)> {
+    match c {
+        '(' => Some((')', true)),
+        '[' => Some((']', true)),
+        '{' => Some(('}', true)),
+        ')' => Some(('(', false)),
+        ']' => Some(('[', false)),
+        '}' => Some(('{', false)),
+        _ => None,
+    }
+}
+
+fn match_pair(buf: &Buffer, from: usize) -> Option<Target> {
+    let line = buf.char_to_line(from);
+    let line_end = buf.line_to_char(line) + buf.line_len(line);
+    let (start, open, close, fwd) = (from..line_end).find_map(|p| {
+        let ch = buf.char_at(p)?;
+        let (other, fwd) = bracket_pair(ch)?;
+        Some((p, ch, other, fwd))
+    })?;
+    let mut depth = 1usize;
+    if fwd {
+        for i in (start + 1)..buf.len_chars() {
+            let c = buf.char_at(i)?;
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(plain(i, MotionKind::Inclusive));
+                }
+            }
+        }
+    } else {
+        for i in (0..start).rev() {
+            let c = buf.char_at(i)?;
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(plain(i, MotionKind::Inclusive));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn paragraph_fwd(buf: &Buffer, from: usize) -> usize {
+    let max_line = buf.line_count().saturating_sub(1);
+    let mut line = buf.char_to_line(from);
+    while line < max_line && buf.line_len(line) == 0 {
+        line += 1;
+    }
+    while line < max_line && buf.line_len(line) != 0 {
+        line += 1;
+    }
+    if buf.line_len(line) == 0 {
+        buf.line_to_char(line)
+    } else {
+        last_grapheme(buf, line)
+    }
+}
+
+fn paragraph_back(buf: &Buffer, from: usize) -> usize {
+    let mut line = buf.char_to_line(from);
+    if line == 0 {
+        return 0;
+    }
+    if buf.line_len(line) == 0 {
+        while line > 0 && buf.line_len(line) == 0 {
+            line -= 1;
+        }
+    } else {
+        line -= 1;
+        if buf.line_len(line) == 0 {
+            return buf.line_to_char(line);
+        }
+    }
+    while line > 0 && buf.line_len(line) != 0 {
+        line -= 1;
+    }
+    buf.line_to_char(line)
 }
 
 #[cfg(test)]

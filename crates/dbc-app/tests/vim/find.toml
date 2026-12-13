@@ -1,0 +1,97 @@
+[[case]]
+name = "f with count"
+before = "‸a,b,c"
+keys = "2f,"
+after = "a,b‸,c"
+nvim = "0.11"
+
+[[case]]
+name = "t then semicolon skips adjacent match"
+before = "‸a,b,c"
+keys = "t,;"
+after = "a,‸b,c"
+nvim = "0.11"
+
+[[case]]
+name = "comma reverses f"
+before = "‸a,b,c"
+keys = "2f,,"
+after = "a‸,b,c"
+nvim = "0.11"
+
+[[case]]
+name = "comma reverses T and skips adjacent"
+before = "a,b,c,‸d"
+keys = "3T,,"
+after = "a,b,‸c,d"
+nvim = "0.11"
+
+[[case]]
+name = "F finds backward"
+before = "a,b,‸c"
+keys = "2F,"
+after = "a‸,b,c"
+nvim = "0.11"
+
+[[case]]
+name = "T then semicolon skips adjacent backward"
+before = "a,b,‸c"
+keys = "T,;"
+after = "a,‸b,c"
+nvim = "0.11"
+
+[[case]]
+name = "f with no match leaves cursor"
+before = "‸abc"
+keys = "fz"
+after = "‸abc"
+nvim = "0.11"
+
+[[case]]
+name = "percent matches parens across lines"
+before = "f‸(a,\nb)"
+keys = "%"
+after = "f(a,\nb‸)"
+nvim = "0.11"
+
+[[case]]
+name = "percent jumps to first bracket on line"
+before = "‸x = f(a[1])"
+keys = "%"
+after = "x = f(a[1]‸)"
+nvim = "0.11"
+
+[[case]]
+name = "percent on line without brackets is no-op"
+before = "‸no brackets"
+keys = "%"
+after = "‸no brackets"
+nvim = "0.11"
+
+[[case]]
+name = "paragraph fwd stops at empty line not whitespace"
+before = "‸a\n \nb\n\nc"
+keys = "}"
+after = "a\n \nb\n‸\nc"
+nvim = "0.11"
+
+[[case]]
+name = "paragraph back at file start stays"
+before = "‸a\nb"
+keys = "{"
+after = "‸a\nb"
+nvim = "0.11"
+
+[[case]]
+name = "paragraph back stops at empty line"
+before = "a\n\nb\n‸c"
+keys = "{"
+after = "a\n‸\nb\nc"
+nvim = "0.11"
+
+[[case]]
+name = "paragraph fwd with count"
+before = "‸a\n\nb\n\nc"
+keys = "2}"
+after = "a\n\nb\n‸\nc"
+nvim = "0.11"
