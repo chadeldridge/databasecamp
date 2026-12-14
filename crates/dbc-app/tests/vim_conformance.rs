@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Instant;
 
 use datapack::guard::App;
@@ -148,4 +149,161 @@ fn vim_conformance_tables_pass() {
         }
     }
     assert!(total > 0, "expected at least one conformance case");
+}
+
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn nvim_available() -> bool {
+    match Command::new("nvim").arg("--version").output() {
+        Ok(out) => out.status.success(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => panic!("failed to invoke nvim --version: {err}"),
+    }
+}
+
+fn char_pos_to_nvim_line_col(text: &str, cursor: usize) -> (usize, usize) {
+    let byte_off = text
+        .char_indices()
+        .nth(cursor)
+        .map_or(text.len(), |(i, _)| i);
+    let prefix = &text[..byte_off];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
+    let col = (byte_off - line_start) + 1;
+    (line, col)
+}
+
+fn nvim_line_col_to_char_pos(text: &str, line: usize, col: usize) -> usize {
+    let target_line = line.saturating_sub(1);
+    let mut byte_off = 0usize;
+    for (idx, segment) in text.split('\n').enumerate() {
+        if idx == target_line {
+            let col_byte = col.saturating_sub(1).min(segment.len());
+            let mut pos = byte_off + col_byte;
+            while pos > byte_off && !text.is_char_boundary(pos) {
+                pos -= 1;
+            }
+            return text[..pos].chars().count();
+        }
+        byte_off += segment.len() + 1;
+    }
+    text.chars().count()
+}
+
+fn run_case_neovim(file: &Path, case: &Case, idx: usize) {
+    let (text, cursor) = split_marker(&case.before, &case.name);
+    let (line, col) = char_pos_to_nvim_line_col(&text, cursor);
+
+    let pid = std::process::id();
+    let dir = std::env::temp_dir();
+    let in_file = TempFile(dir.join(format!("dbc-nvim-{pid}-{idx}.in")));
+    let out_file = TempFile(dir.join(format!("dbc-nvim-{pid}-{idx}.out")));
+    let pos_file = TempFile(dir.join(format!("dbc-nvim-{pid}-{idx}.pos")));
+
+    fs::write(&in_file.0, &text).expect("write nvim input");
+
+    let opts = if case.smartcase == Some(false) {
+        "set noswapfile sw=4 et"
+    } else {
+        "set noswapfile sw=4 et ic scs"
+    };
+    let escaped_keys = case.keys.replace('\'', "''");
+    let feed = format!(
+        "call feedkeys(nvim_replace_termcodes('{escaped_keys}', v:true, v:false, v:true), 'xt')"
+    );
+    let pos_escaped = pos_file.0.to_string_lossy().replace('\'', "''");
+    let write_pos = format!("call writefile([line('.'), col('.')], '{pos_escaped}')");
+    let write_out = format!("wq! {}", out_file.0.display());
+
+    let output = Command::new("nvim")
+        .args([
+            "--clean",
+            "--headless",
+            "-n",
+            "--cmd",
+            opts,
+            "-c",
+            &format!("call cursor({line}, {col})"),
+            "-c",
+            &feed,
+            "-c",
+            &write_pos,
+            "-c",
+            &write_out,
+        ])
+        .arg(&in_file.0)
+        .output()
+        .expect("run nvim");
+
+    assert!(
+        output.status.success(),
+        "{} :: {:?}: nvim failed ({:?}): {}",
+        file.display(),
+        case.name,
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let raw_out = fs::read_to_string(&out_file.0).expect("read nvim output");
+    let out_text = raw_out.strip_suffix('\n').unwrap_or(&raw_out);
+    let raw_pos = fs::read_to_string(&pos_file.0).expect("read nvim pos");
+    let mut lines = raw_pos.lines();
+    let out_line: usize = lines
+        .next()
+        .expect("nvim line")
+        .trim()
+        .parse()
+        .expect("parse nvim line");
+    let out_col: usize = lines
+        .next()
+        .expect("nvim col")
+        .trim()
+        .parse()
+        .expect("parse nvim col");
+
+    let out_cursor = nvim_line_col_to_char_pos(out_text, out_line, out_col);
+    let mut buf = Buffer::from_text(out_text);
+    buf.set_cursor(out_cursor, None);
+    let actual = render_cursor(&buf);
+
+    assert_eq!(
+        actual,
+        case.after,
+        "{} :: {:?} (nvim verification, before={:?}, keys={:?})\n  expect: {:?}\n  actual: {:?}",
+        file.display(),
+        case.name,
+        case.before,
+        case.keys,
+        case.after,
+        actual
+    );
+}
+
+#[test]
+#[ignore = "requires local nvim binary on PATH"]
+fn tables_match_neovim() {
+    if !nvim_available() {
+        eprintln!("skipping tables_match_neovim: nvim not found on PATH");
+        return;
+    }
+
+    let mut idx = 0usize;
+    for file in table_files() {
+        let raw = fs::read_to_string(&file).expect("read table");
+        let table: TableFile = toml::from_str(&raw).expect("parse table");
+        for case in &table.cases {
+            if case.clipboard.is_some() {
+                continue;
+            }
+            run_case_neovim(&file, case, idx);
+            idx += 1;
+        }
+    }
+    assert!(idx > 0, "expected at least one conformance case");
 }
