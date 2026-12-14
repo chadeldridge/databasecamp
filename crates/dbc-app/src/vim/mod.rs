@@ -79,6 +79,13 @@ struct SearchInput {
     count: Option<usize>,
 }
 
+/// Recorded key sequence and optional count for the `.` dot-repeat command.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RecordedChange {
+    keys: Vec<Key>,
+    count: Option<usize>,
+}
+
 /// Mutable state for the pure Vim editing state machine.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct VimState {
@@ -91,6 +98,9 @@ pub struct VimState {
     last_search: Option<SearchState>,
     search_highlighted: bool,
     search_input: Option<SearchInput>,
+    last_change: Option<RecordedChange>,
+    recording: Option<RecordedChange>,
+    replaying: bool,
 }
 
 impl Default for VimState {
@@ -113,6 +123,35 @@ impl VimState {
             last_search: None,
             search_highlighted: false,
             search_input: None,
+            last_change: None,
+            recording: None,
+            replaying: false,
+        }
+    }
+
+    /// Marks whether the engine is currently replaying keys from [`Message::ReplayVimKeys`].
+    ///
+    /// While `replaying` is `true`, handled keys do not overwrite the recorded change for `.`.
+    pub const fn set_replaying(&mut self, replaying: bool) {
+        self.replaying = replaying;
+    }
+
+    pub(crate) const fn is_idle_normal(&self) -> bool {
+        self.is_idle_normal_ignoring_count() && self.count.is_none()
+    }
+
+    const fn is_idle_normal_ignoring_count(&self) -> bool {
+        matches!(self.mode, VimMode::Normal)
+            && matches!(self.prefix, PendingPrefix::None)
+            && self.pending_op.is_none()
+            && self.search_input.is_none()
+    }
+
+    fn commit_recording(&mut self) {
+        if !self.replaying
+            && let Some(rec) = self.recording.take()
+        {
+            self.last_change = Some(rec);
         }
     }
 
@@ -203,8 +242,9 @@ impl VimState {
     pub fn leave_insert(&mut self) -> Option<Message> {
         self.count = None;
         self.prefix = PendingPrefix::None;
+        self.pending_op = None;
+        self.recording = None;
         if let Some(input) = self.search_input.take() {
-            self.pending_op = None;
             self.mode = VimMode::Normal;
             return Some(move_to(input.saved_cursor));
         }
@@ -212,6 +252,9 @@ impl VimState {
             self.mode = VimMode::Normal;
             Some(Message::Editor(EditorMsg::EndUndoGroup))
         } else {
+            if self.mode == VimMode::OperatorPending {
+                self.mode = VimMode::Normal;
+            }
             None
         }
     }
@@ -230,18 +273,52 @@ impl VimState {
 pub fn handle(vim: &mut VimState, buf: &Buffer, key: Key, opts: &VimOptions) -> VimOutcome {
     let key = Key::new(key.code, key.mods);
     if is_global_chord(key) {
+        if !vim.replaying && !matches!(vim.mode, VimMode::Insert | VimMode::Replace) {
+            vim.recording = None;
+        }
         return VimOutcome::Unhandled;
     }
-    if vim.search_input.is_some() {
-        return VimOutcome::Handled(handle_search_input(vim, buf, key, *opts));
-    }
-    let msgs = match vim.mode {
-        VimMode::Normal | VimMode::OperatorPending => handle_normal(vim, buf, key, *opts),
-        VimMode::Insert => handle_insert(vim, buf, key, false),
-        VimMode::Replace => handle_insert(vim, buf, key, true),
-        VimMode::Visual(_) => Vec::new(),
+    record_key(vim, key);
+    let msgs = if vim.search_input.is_some() {
+        handle_search_input(vim, buf, key, *opts)
+    } else {
+        match vim.mode {
+            VimMode::Normal | VimMode::OperatorPending => handle_normal(vim, buf, key, *opts),
+            VimMode::Insert => handle_insert(vim, buf, key, false),
+            VimMode::Replace => handle_insert(vim, buf, key, true),
+            VimMode::Visual(_) => Vec::new(),
+        }
     };
+    if !vim.replaying && vim.is_idle_normal() {
+        vim.recording = None;
+    }
     VimOutcome::Handled(msgs)
+}
+
+const fn is_count_digit(code: KeyCode, has_count: bool) -> bool {
+    matches!(code, KeyCode::Char('1'..='9')) || (has_count && matches!(code, KeyCode::Char('0')))
+}
+
+fn record_key(vim: &mut VimState, key: Key) {
+    if vim.replaying {
+        return;
+    }
+    let in_count_slot = vim.search_input.is_none()
+        && vim.prefix == PendingPrefix::None
+        && matches!(vim.mode, VimMode::Normal | VimMode::OperatorPending)
+        && !key.mods.ctrl
+        && is_count_digit(key.code, vim.count.is_some());
+    if in_count_slot {
+        return;
+    }
+    if vim.is_idle_normal_ignoring_count() {
+        vim.recording = Some(RecordedChange {
+            keys: vec![key],
+            count: vim.count,
+        });
+    } else if let Some(ref mut rec) = vim.recording {
+        rec.keys.push(key);
+    }
 }
 
 const fn is_global_chord(key: Key) -> bool {
@@ -367,7 +444,14 @@ fn handle_pending_prefix(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec
         PendingPrefix::Replace => {
             let count = vim.count.take().unwrap_or(0);
             match code {
-                KeyCode::Char(ch) if !ch.is_control() => operator::apply_replace(buf, count, ch),
+                KeyCode::Char(ch) if !ch.is_control() => {
+                    if let Some(msgs) = operator::apply_replace(buf, count, ch) {
+                        vim.commit_recording();
+                        msgs
+                    } else {
+                        Vec::new()
+                    }
+                }
                 _ => Vec::new(),
             }
         }
@@ -385,12 +469,14 @@ fn handle_pending_prefix(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec
 fn handle_op_key(vim: &mut VimState, buf: &Buffer, op: Operator) -> Vec<Message> {
     match vim.pending_op {
         Some(p) if p.op == op => {
-            let n = combine_counts(p.op_count, vim.count.take()).max(1);
+            let count = combine_opt_counts(p.op_count, vim.count.take());
+            let n = count.unwrap_or(1).max(1);
             let line = buf.char_to_line(buf.cursor());
             finish_op(
                 vim,
                 op,
                 Some(operator::line_range(buf, line, line.saturating_add(n - 1))),
+                count,
                 buf,
             )
         }
@@ -442,12 +528,8 @@ const fn doubled_case_op(pending: Option<PendingOp>, code: KeyCode) -> Option<Op
     }
 }
 
-fn combine_counts(op: Option<usize>, mc: Option<usize>) -> usize {
-    op.zip(mc)
-        .map(|(a, b)| a.saturating_mul(b))
-        .or(op)
-        .or(mc)
-        .unwrap_or(0)
+fn combine_opt_counts(op: Option<usize>, mc: Option<usize>) -> Option<usize> {
+    op.zip(mc).map(|(a, b)| a.saturating_mul(b)).or(op).or(mc)
 }
 
 fn cancel_op(vim: &mut VimState) -> Vec<Message> {
@@ -461,9 +543,10 @@ fn finish_motion(vim: &mut VimState, buf: &Buffer, m: Motion) -> Vec<Message> {
     let Some(p) = vim.pending_op else {
         return apply_motion(buf, m, mc.unwrap_or(0));
     };
-    let r = operator::motion_target(p.op, m, buf, combine_counts(p.op_count, mc))
+    let count = combine_opt_counts(p.op_count, mc);
+    let r = operator::motion_target(p.op, m, buf, count.unwrap_or(0))
         .map(|t| operator::range_for(&t, buf.cursor(), buf));
-    finish_op(vim, p.op, r, buf)
+    finish_op(vim, p.op, r, count, buf)
 }
 
 fn finish_find(
@@ -477,22 +560,44 @@ fn finish_find(
     let Some(p) = vim.pending_op else {
         return apply_find_motion(buf, k, ch, mc.unwrap_or(0), skip);
     };
-    let n = combine_counts(p.op_count, mc);
-    let r = motion::apply_find(k, ch, buf, buf.cursor(), n, skip)
+    let count = combine_opt_counts(p.op_count, mc);
+    let r = motion::apply_find(k, ch, buf, buf.cursor(), count.unwrap_or(0), skip)
         .map(|t| operator::range_for(&t, buf.cursor(), buf));
-    finish_op(vim, p.op, r, buf)
+    finish_op(vim, p.op, r, count, buf)
 }
 
-fn finish_op(vim: &mut VimState, op: Operator, r: Option<OpRange>, buf: &Buffer) -> Vec<Message> {
+fn finish_op(
+    vim: &mut VimState,
+    op: Operator,
+    r: Option<OpRange>,
+    count: Option<usize>,
+    buf: &Buffer,
+) -> Vec<Message> {
     let Some(r) = r else { return cancel_op(vim) };
     vim.clear_pending();
     let (msgs, enter_insert) = operator::apply_op(op, &r, buf, '"');
-    vim.mode = if enter_insert {
-        VimMode::Insert
+    if let Some(ref mut rec) = vim.recording {
+        rec.count = count;
+    }
+    if enter_insert {
+        vim.mode = VimMode::Insert;
     } else {
-        VimMode::Normal
-    };
+        vim.mode = VimMode::Normal;
+        if op_is_recorded_change(op, &r) {
+            vim.commit_recording();
+        }
+    }
     msgs
+}
+
+const fn op_is_recorded_change(op: Operator, r: &OpRange) -> bool {
+    match op {
+        Operator::Delete | Operator::Upper | Operator::Lower => r.range.start < r.range.end,
+        Operator::Indent | Operator::Dedent => {
+            r.range.start < r.range.end || matches!(r.kind, RegisterKind::Linewise)
+        }
+        Operator::Change | Operator::Yank => false,
+    }
 }
 
 const fn textobj_for_key(code: KeyCode, around: bool) -> Option<TextObject> {
@@ -510,7 +615,8 @@ fn finish_textobj(vim: &mut VimState, buf: &Buffer, obj: TextObject) -> Vec<Mess
     let Some(p) = vim.pending_op else {
         return cancel_op(vim);
     };
-    let Some(r) = textobj::select(obj, buf, buf.cursor(), combine_counts(p.op_count, mc)) else {
+    let count = combine_opt_counts(p.op_count, mc);
+    let Some(r) = textobj::select(obj, buf, buf.cursor(), count.unwrap_or(0)) else {
         return cancel_op(vim);
     };
     let (cur, start) = (buf.cursor(), r.range.start);
@@ -518,7 +624,7 @@ fn finish_textobj(vim: &mut VimState, buf: &Buffer, obj: TextObject) -> Vec<Mess
         && ((p.op == Operator::Change && r.range.is_empty())
             || (p.op == Operator::Yank
                 && (!r.range.is_empty() || r.kind == RegisterKind::Linewise)));
-    let mut msgs = finish_op(vim, p.op, Some(r), buf);
+    let mut msgs = finish_op(vim, p.op, Some(r), count, buf);
     let moved = msgs
         .iter()
         .any(|m| matches!(m, Message::Editor(EditorMsg::MoveTo { .. })));
@@ -645,10 +751,10 @@ fn run_search(
         vim.last_search = Some(query.clone());
     }
     vim.search_highlighted = true;
-    let n = vim
+    let count = vim
         .pending_op
-        .map_or_else(|| mc.unwrap_or(0), |p| combine_counts(p.op_count, mc));
-    let Some((target, wrapped)) = motion::apply_search(buf, from, query, n) else {
+        .map_or(mc, |p| combine_opt_counts(p.op_count, mc));
+    let Some((target, wrapped)) = motion::apply_search(buf, from, query, count.unwrap_or(0)) else {
         let _ = cancel_op(vim);
         let mut msgs = restore_cursor(buf, op_from);
         msgs.push(Message::SetStatus(format!(
@@ -662,6 +768,7 @@ fn run_search(
             vim,
             p.op,
             Some(operator::range_for(&target, op_from, buf)),
+            count,
             buf,
         )
     } else {
@@ -697,19 +804,33 @@ fn handle_normal_mode_entry(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> 
         vim.prefix = PendingPrefix::Replace;
         return Vec::new();
     }
-    let count = vim.count.take().unwrap_or(0);
+    let raw_count = vim.count.take();
+    let count = raw_count.unwrap_or(0);
     let cur = buf.cursor();
     let line = buf.char_to_line(cur);
     let line_start = buf.line_to_char(line);
     let line_end = line_start + buf.line_len(line);
     let begin = Message::Editor(EditorMsg::BeginUndoGroup);
     match code {
-        KeyCode::Char('x' | 'X') => operator::apply_x(buf, count, code == KeyCode::Char('x'), '"'),
-        KeyCode::Char('~') => operator::apply_tilde(buf, count),
-        KeyCode::Char('J') => operator::apply_join(buf, count),
-        KeyCode::Char('p' | 'P') => vim.registers.get('"').map_or_else(Vec::new, |r| {
-            operator::apply_put(buf, r, count, code == KeyCode::Char('P'))
-        }),
+        KeyCode::Char('x' | 'X') => commit_if_non_empty(
+            vim,
+            operator::apply_x(buf, count, code == KeyCode::Char('x'), '"'),
+        ),
+        KeyCode::Char('~') => {
+            let msgs = operator::apply_tilde(buf, count);
+            if cur < line_end {
+                vim.commit_recording();
+            }
+            msgs
+        }
+        KeyCode::Char('J') => commit_if_non_empty(vim, operator::apply_join(buf, count)),
+        KeyCode::Char('p' | 'P') => {
+            let msgs = vim.registers.get('"').map_or_else(Vec::new, |r| {
+                operator::apply_put(buf, r, count, code == KeyCode::Char('P'))
+            });
+            commit_if_non_empty(vim, msgs)
+        }
+        KeyCode::Char('.') => replay_last_change(vim, raw_count),
         KeyCode::Char('u') => vec![Message::Editor(EditorMsg::Undo(count.max(1)))],
         KeyCode::Char('i') => enter(vim, VimMode::Insert, vec![begin]),
         KeyCode::Char('a') => {
@@ -798,6 +919,30 @@ fn target_to_msgs(target: Option<Target>) -> Vec<Message> {
     })
 }
 
+fn commit_if_non_empty(vim: &mut VimState, msgs: Vec<Message>) -> Vec<Message> {
+    if !msgs.is_empty() {
+        vim.commit_recording();
+    }
+    msgs
+}
+
+fn replay_last_change(vim: &VimState, count: Option<usize>) -> Vec<Message> {
+    if vim.replaying {
+        return Vec::new();
+    }
+    let Some(rec) = &vim.last_change else {
+        return Vec::new();
+    };
+    let mut keys = Vec::with_capacity(rec.keys.len() + 4);
+    if let Some(n) = count.filter(|&n| n > 0).or(rec.count) {
+        for ch in n.to_string().chars() {
+            keys.push(Key::plain(KeyCode::Char(ch)));
+        }
+    }
+    keys.extend_from_slice(&rec.keys);
+    vec![Message::ReplayVimKeys(keys)]
+}
+
 fn enter(vim: &mut VimState, mode: VimMode, msgs: Vec<Message>) -> Vec<Message> {
     vim.mode = mode;
     msgs
@@ -811,6 +956,7 @@ fn handle_insert(vim: &mut VimState, buf: &Buffer, key: Key, replace: bool) -> V
     match key.code {
         KeyCode::Esc => {
             vim.mode = VimMode::Normal;
+            vim.commit_recording();
             let line_start = buf.line_to_char(buf.char_to_line(cur));
             let end = Message::Editor(EditorMsg::EndUndoGroup);
             if cur > line_start {

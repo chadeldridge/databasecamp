@@ -1,0 +1,125 @@
+[[case]]
+name = "dw repeated twice with dot"
+before = "‸one two three four"
+keys = "dw.."
+after = "‸four"
+nvim = "0.11"
+
+[[case]]
+name = "ciw insert session repeated on next word"
+before = "‸one two three"
+keys = "ciwX<Esc>w."
+after = "X ‸X three"
+nvim = "0.11"
+
+[[case]]
+name = "A append repeated on next line"
+before = "‸abc\ndef"
+keys = "AX<Esc>j."
+after = "abcX\ndef‸X"
+nvim = "0.11"
+
+[[case]]
+name = "3x repeated with dot deletes three"
+before = "‸abcdefg"
+keys = "3x."
+after = "‸g"
+nvim = "0.11"
+
+[[case]]
+name = "3x repeated with explicit count 2 overrides count"
+before = "‸abcdefg"
+keys = "3x2."
+after = "‸fg"
+nvim = "0.11"
+
+[[case]]
+name = "dot repeats o open line below"
+before = "‸abc\ndef"
+keys = "oX<Esc>."
+after = "abc\nX\n‸X\ndef"
+nvim = "0.11"
+
+[[case]]
+name = "dot after undo repeats the undone change"
+before = "‸one two"
+keys = "dwu."
+after = "‸two"
+nvim = "0.11"
+
+[[case]]
+name = "motion does not overwrite recorded change"
+before = "‸one two\nthree four"
+keys = "dwj."
+after = "two\n‸four"
+nvim = "0.11"
+
+[[case]]
+name = "yank does not overwrite recorded change"
+before = "‸one two\nthree four"
+keys = "dwjyw."
+after = "two\n‸four"
+nvim = "0.11"
+
+[[case]]
+name = "dot with no prior change is a no-op"
+before = "‸abc"
+keys = "."
+after = "‸abc"
+nvim = "0.11"
+
+[[case]]
+name = "dot repeats r replace"
+before = "‸abc"
+keys = "rxl."
+after = "x‸xc"
+nvim = "0.11"
+
+[[case]]
+name = "dot repeats indent operator"
+before = "‸abc\ndef"
+keys = ">>j."
+after = "    abc\n    ‸def"
+nvim = "0.11"
+
+[[case]]
+name = "failed replace past line end does not overwrite last change"
+before = "‸abc\ndef"
+keys = "rxll3ryj."
+after = "xbc\nde‸x"
+nvim = "0.11"
+
+[[case]]
+name = "failed quote text object does not overwrite last change"
+before = "‸one two\n\"unclosed\nthree four"
+keys = "dwjdi\"j."
+after = "two\n\"unclosed\n‸four"
+nvim = "0.11"
+
+[[case]]
+name = "failed find operator does not overwrite last change"
+before = "‸one two three"
+keys = "dwdfz."
+after = "‸three"
+nvim = "0.11"
+
+[[case]]
+name = "undo after dot-replayed change undoes in one step"
+before = "‸one two three"
+keys = "ciwXYZ<Esc>w.u"
+after = "XYZ ‸two three"
+nvim = "0.11"
+
+[[case]]
+name = "explicit count before dot overrides motion count"
+before = "‸a b c d e f"
+keys = "d2w3."
+after = "‸f"
+nvim = "0.11"
+
+[[case]]
+name = "replayed change that fails operator aborts before insert keys"
+before = "‸\"foo\"\nbar"
+keys = "ci\"X<Esc>j."
+after = "\"X\"\nb‸ar"
+nvim = "0.11"

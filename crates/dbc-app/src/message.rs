@@ -157,4 +157,6 @@ pub enum Message {
         /// Target register name (`"` for unnamed, `a`–`z`/`A`–`Z`, `+`).
         register: char,
     },
+    /// Replay a recorded sequence of Vim keys as a single undo group (used by `.`).
+    ReplayVimKeys(Vec<Key>),
 }
