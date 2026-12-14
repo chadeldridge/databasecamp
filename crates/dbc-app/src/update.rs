@@ -8,12 +8,13 @@ use datapack::guard::App;
 
 use crate::editor::EditorMsg;
 use crate::effect::Effect;
-use crate::input::Key;
+use crate::input::{Key, KeyCode};
 use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolution};
-use crate::message::{Message, ModeChangeReason, PasteSpec};
+use crate::message::{GridMsg, Message, ModeChangeReason, PasteSpec};
 use crate::mode::format_idle_duration;
 use crate::state::{
-    ConfirmState, Conn, Focus, Overlay, OverlayKind, RunChoice, RunChoiceState, RunState, State,
+    ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice, RunChoiceState,
+    RunState, State,
 };
 use crate::vim::registers::{Register, RegisterKind};
 use crate::vim::{self, ClipboardPolicy, VimMode, VimOutcome};
@@ -107,10 +108,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::Cancel
         | Message::RunFinished(_)
         | Message::RunFailed(_) => handle_run_lifecycle(state, msg, now),
-        Message::Grid(grid_msg) => {
-            state.grid.apply(grid_msg);
-            Vec::new()
-        }
+        Message::Grid(grid_msg) => handle_grid_msg(state, grid_msg),
         Message::RequestMode(_)
         | Message::ConfirmYes
         | Message::ModeChanged { .. }
@@ -247,9 +245,45 @@ fn apply_editor_msg(state: &mut State, msg: crate::editor::EditorMsg) -> Vec<Eff
     Vec::new()
 }
 
+fn handle_grid_msg(state: &mut State, msg: GridMsg) -> Vec<Effect> {
+    let yanked = match msg {
+        GridMsg::YankCell => {
+            if state
+                .grid
+                .active_tab()
+                .is_some_and(|t| t.visual_anchor.is_some())
+            {
+                state.grid.yank_selection()
+            } else {
+                state.grid.yank_cell()
+            }
+        }
+        GridMsg::YankRow => state.grid.yank_row(),
+        GridMsg::YankSelection => state.grid.yank_selection(),
+        other => {
+            state.grid.apply(other);
+            return Vec::new();
+        }
+    };
+    yanked.map_or_else(Vec::new, |(text, kind)| {
+        handle_yank(
+            state,
+            Message::Yank {
+                text,
+                kind,
+                register: '"',
+                is_yank: true,
+            },
+        )
+    })
+}
+
 fn focus_pane(state: &mut State, pane: Focus) -> Vec<Effect> {
     if state.focus == Focus::Editor && pane != Focus::Editor {
         leave_vim_insert(state);
+    }
+    if state.pane_search.as_ref().is_some_and(|s| s.focus != pane) {
+        state.pane_search = None;
     }
     state.focus = pane;
     Vec::new()
@@ -328,6 +362,35 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
             effects.extend(dispatch_command(state, cmd, &args, now));
         }
     }
+    if state.overlay_kind() == OverlayKind::None
+        && state.pane_search.as_ref().is_some_and(|s| s.input_active)
+    {
+        if vim::is_global_chord(key) {
+            state.pane_search = None;
+        } else {
+            handle_pane_search_input(state, key);
+            return effects;
+        }
+    }
+    if state.overlay_kind() == OverlayKind::None
+        && state.focus == Focus::Grid
+        && state.vim_mode()
+        && state
+            .grid
+            .active_tab()
+            .is_some_and(|t| t.visual_anchor.is_some())
+    {
+        if key == Key::plain(KeyCode::Char('y')) {
+            effects.extend(handle_grid_msg(state, GridMsg::YankSelection));
+            return effects;
+        }
+        if key == Key::plain(KeyCode::Esc) {
+            if let Some(t) = state.grid.active_tab_mut() {
+                t.visual_anchor = None;
+            }
+            return effects;
+        }
+    }
     if state.overlay_kind() == OverlayKind::None && state.focus == Focus::Editor {
         if state.vim_mode() || state.vim.is_searching() {
             if let VimOutcome::Handled(msgs) = vim::handle(
@@ -364,6 +427,32 @@ fn dispatch_command(state: &mut State, cmd: CommandId, args: &Args, now: Instant
     if let Some(msg) = keymap::default_message(&cmd, args) {
         return update(state, msg, now);
     }
+    match cmd.0 {
+        "pane-search-open"
+            if matches!(
+                state.focus,
+                Focus::Connections | Focus::Schema | Focus::Grid
+            ) =>
+        {
+            state.pane_search = Some(PaneSearch {
+                focus: state.focus,
+                pattern: String::new(),
+                input_active: true,
+                matches: Vec::new(),
+                current: 0,
+            });
+            return Vec::new();
+        }
+        "pane-search-next" => {
+            step_pane_search(state, true);
+            return Vec::new();
+        }
+        "pane-search-prev" => {
+            step_pane_search(state, false);
+            return Vec::new();
+        }
+        _ => {}
+    }
     if let Overlay::RunChoice(ref mut choice) = state.overlay {
         match cmd.0 {
             "run-choice-prev" | "run-choice-next" => choice.selected = (choice.selected + 1) % 2,
@@ -380,6 +469,110 @@ fn dispatch_command(state: &mut State, cmd: CommandId, args: &Args, now: Instant
         }
     }
     Vec::new()
+}
+
+fn handle_pane_search_input(state: &mut State, key: Key) {
+    if key.mods.ctrl {
+        return;
+    }
+    match key.code {
+        KeyCode::Esc => {
+            state.pane_search = None;
+        }
+        KeyCode::Enter => {
+            if let Some(ps) = &mut state.pane_search {
+                ps.input_active = false;
+            }
+        }
+        KeyCode::Backspace => {
+            if let Some(ps) = &mut state.pane_search {
+                ps.pattern.pop();
+            }
+            refresh_pane_search(state);
+        }
+        KeyCode::Char(ch) if !ch.is_control() => {
+            if let Some(ps) = &mut state.pane_search {
+                ps.pattern.push(ch);
+            }
+            refresh_pane_search(state);
+        }
+        _ => {}
+    }
+}
+
+fn refresh_pane_search(state: &mut State) {
+    let Some((focus, pattern)) = state
+        .pane_search
+        .as_ref()
+        .map(|ps| (ps.focus, ps.pattern.to_lowercase()))
+    else {
+        return;
+    };
+    let matches = if pattern.is_empty() {
+        Vec::new()
+    } else {
+        match focus {
+            Focus::Connections => state
+                .connections
+                .profiles
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.name.to_lowercase().contains(&pattern).then_some(i))
+                .collect(),
+            Focus::Schema => state
+                .schema
+                .rows()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| r.label.to_lowercase().contains(&pattern).then_some(i))
+                .collect(),
+            Focus::Grid => state.grid.matching_rows(&pattern),
+            Focus::Editor => Vec::new(),
+        }
+    };
+    let first = matches.first().copied();
+    if let Some(ps) = &mut state.pane_search {
+        ps.matches = matches;
+        ps.current = 0;
+    }
+    if let Some(row) = first {
+        jump_pane_row(state, focus, row);
+    }
+}
+
+fn step_pane_search(state: &mut State, forward: bool) {
+    let target = state.pane_search.as_mut().and_then(|ps| {
+        if ps.focus != state.focus || ps.matches.is_empty() {
+            return None;
+        }
+        ps.current = if forward {
+            (ps.current + 1) % ps.matches.len()
+        } else {
+            ps.current.checked_sub(1).unwrap_or(ps.matches.len() - 1)
+        };
+        Some((ps.focus, ps.matches[ps.current]))
+    });
+    if let Some((focus, row)) = target {
+        jump_pane_row(state, focus, row);
+    }
+}
+
+fn jump_pane_row(state: &mut State, focus: Focus, row: usize) {
+    match focus {
+        Focus::Connections => {
+            if !state.connections.profiles.is_empty() {
+                state.connections.selected = row.min(state.connections.profiles.len() - 1);
+            }
+        }
+        Focus::Schema => {
+            let len = state.schema.rows().len();
+            if len > 0 {
+                state.schema.selected = row.min(len - 1);
+            }
+        }
+        Focus::Grid => state.grid.jump_to_row(row),
+        Focus::Editor => {}
+    }
 }
 
 fn connect_profile(state: &mut State, name: &str) -> Vec<Effect> {

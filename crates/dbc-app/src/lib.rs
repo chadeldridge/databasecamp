@@ -20,7 +20,7 @@ pub use message::{Message, ModeChangeReason};
 pub use mode::{MODE_DISCLAIMER, ModeBadge, StatusView, Tone, mode_badge};
 pub use runtime::Runtime;
 pub use state::{
-    ConfirmState, Conn, ConnInfo, Focus, Level, Overlay, OverlayKind, RunChoice, RunChoiceState,
-    RunState, State, StatusLine, StatusMessage,
+    ConfirmState, Conn, ConnInfo, Focus, Level, Overlay, OverlayKind, PaneSearch, RunChoice,
+    RunChoiceState, RunState, State, StatusLine, StatusMessage,
 };
 pub use update::update;
