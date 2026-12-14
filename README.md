@@ -85,12 +85,21 @@ Logs are written only to `dbc.log` in the platform state/data directory (`~/.loc
 | Connections | `Up` / `Down`, `Enter` | Select profile, connect |
 | Schema | `Up` / `Down`, `Right` / `Enter`, `Left`, `Ctrl+r` / `r` | Navigate, expand, collapse, reload schema |
 | Editor | `Ctrl+Tab` / `Ctrl+PageDown`, `Ctrl+Shift+Tab` / `Ctrl+PageUp`, `Alt+1`..`Alt+8`, `Alt+9` | Next, previous, indexed, or last editor tab |
+| Editor (Vim, default) | `NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `REPLACE`, `O-PENDING` | Modal editing (see [Vim Mode](#vim-mode)) |
 | Editor (non-modal) | Arrows, `Ctrl+Left` / `Ctrl+Right`, `Home` / `End`, `Ctrl+Home` / `Ctrl+End`, `PageUp` / `PageDown`, `Shift`+motion | Move cursor or extend selection |
 | Editor (non-modal) | `Tab`, `Backspace`, `Delete`, `Ctrl+a`, `Ctrl+c` / `Ctrl+x` / `Ctrl+v`, `Ctrl+z`, `Ctrl+y` / `Ctrl+Shift+z` | Indent (4 spaces), delete, select all, copy/cut/paste, undo, redo |
 | Grid | Arrows, `PageUp` / `PageDown`, `Home` / `End` | Move cell cursor, page rows, jump to first/last column |
 | Grid | `Ctrl+Tab` / `Ctrl+PageDown`, `Ctrl+Shift+Tab` / `Ctrl+PageUp`, `Alt+1`..`Alt+8`, `Alt+9` | Next, previous, indexed, or last result tab |
 | Confirm overlay | `y` / `Enter`, `n` / `Esc` | Confirm or cancel mode escalation |
 | Run-choice overlay | `1` / `s`, `2` / `a`, `Up` / `Down` / `Tab` + `Enter`, `Esc` | Run single statement, run full sequence, or cancel |
+
+### Vim Mode
+
+Vim modal editing is enabled by default in the SQL editor (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `REPLACE`, and `O-PENDING` modes) and for navigation in non-editor panes. Global chords (`F1`–`F8`, `Ctrl+Enter`, `Alt+v`/`e`/`m`/`a`/`d`, `Ctrl+t`/`w`/`q`, etc.) pass through in every mode.
+
+- **Editor (Tier 1 scope):** counts and motions (`h`/`j`/`k`/`l`, `w`/`b`/`e`/`ge`, `W`/`B`/`E`, `0`/`^`/`$`, `gg`/`G`, `f`/`F`/`t`/`T`/`;`/`,`, `%`, `{`/`}`), text objects (`iw`/`aw`, quotes, brackets/parens/braces), operators (`d`, `c`, `y`, `>`, `<`, `gu`/`gU`/`~`, `r`, `J`, `p`/`P`), named/numbered/black-hole/clipboard registers (`"`), dot repeat (`.`), visual modes (`v`, `V`, `Ctrl+v`), undo/redo (`u`, `Ctrl+r`), and in-buffer search (`/`/`?`, `n`/`N`, `*`/`#`, `Ctrl+f`).
+- **Non-editor panes:** Connections, Schema, and Grid support Vim-style `j`/`k`, `gg`/`G`, `Ctrl+d`/`Ctrl+u`, `/` and `Ctrl+f` search with `n`/`N`; Grid also supports `h`/`l`/`w`/`b`/`0`/`$`, `v` block selection, and `y`/`yy` yank.
+- **Disabling Vim mode:** set `vim_mode = false` in your config (`settings.toml`, wired in Phase 2d) to use the non-modal editor bindings above.
 
 ## Building
 

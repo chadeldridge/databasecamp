@@ -48,6 +48,24 @@ cargo xtask gate --list        # list gates (add --json for the CI matrix)
 
 Run `cargo xtask setup` once after cloning. The hooks are thin shims over `cargo xtask hook`, so a commit that passes locally passes the same gates in CI. `integration` requires a running Docker daemon and is skipped by `cargo xtask check`; run it explicitly with `cargo xtask gate integration`.
 
+## Vim conformance tests
+
+Modal editing behavior is specified by data-driven TOML tables under `crates/dbc-app/tests/vim/*.toml`. Each `[[case]]` entry defines:
+
+- `name` — short unique case identifier.
+- `before` and `after` — buffer text with a single `‸` (`U+2038`) cursor marker preceding the character under the cursor (or standing alone on an empty line).
+- `keys` — Vim key sequence (e.g. `dw`, `<Esc>`, `<C-r>`).
+- `nvim` — Neovim reference version (e.g. `"0.11"`).
+- Optional fields: `mode` (expected final mode label), `register` (`name`, `text`, `kind`), `clipboard` (`"always"`, `"never"`, `"on_yank"`), and `smartcase` (`bool`).
+
+To re-verify all tables against a local Neovim 0.11 binary:
+
+```sh
+cargo test -p dbc-app --test vim_conformance -- --ignored
+```
+
+If `nvim` is not on `PATH`, the ignored verification test prints a skip notice and passes.
+
 ## Minimum Supported Rust Version (MSRV)
 
 The MSRV is declared as `rust-version` in the workspace `Cargo.toml` and checked in CI.
