@@ -1,5 +1,6 @@
 //! SQL editor pane renderer (tab bar, line-number gutter, selection, wide-char cursor).
 
+use dbc_app::vim::search;
 use dbc_app::{OverlayKind, State, editor::Selection};
 use ratatui::Frame;
 use ratatui::layout::{Constraint as C, Layout, Rect};
@@ -38,27 +39,54 @@ pub fn render(state: &State, frame: &mut Frame, area: Rect, focused: bool) {
         .selection()
         .map(Selection::range)
         .filter(|r| !r.is_empty());
-    let style = |s| if s { theme::SELECTION } else { theme::CANVAS };
+    let rel = state.vim_mode() && state.vim_options.relative_line_numbers;
+    let vis_end = (sr + bh).min(total);
+    let matches = state
+        .vim
+        .search()
+        .map(|s| search::matches_in(buf, s, sr..vis_end))
+        .unwrap_or_default();
+    let mut mi = 0;
     let mut lines = Vec::with_capacity(bh);
-    for i in sr..(sr + bh).min(total) {
-        let mut sp = vec![Span::styled(format!("{:>d$} ", i + 1), theme::LINE_NUM)];
+    for i in sr..vis_end {
+        let num = if rel && i != cl {
+            cl.abs_diff(i)
+        } else {
+            i + 1
+        };
+        let g_style = if i == cl {
+            theme::LINE_NUM_CURRENT
+        } else {
+            theme::LINE_NUM
+        };
+        let mut sp = vec![Span::styled(format!("{num:>d$} "), g_style)];
         let (start, mut disp, mut run, mut cur) = (buf.line_to_char(i), 0, String::new(), None);
         for (off, ch) in buf.line_text(i).chars().enumerate() {
             disp += ch.width().unwrap_or(0);
             if disp <= sc {
                 continue;
             }
-            let s = sel.as_ref().is_some_and(|r| r.contains(&(start + off)));
-            if cur != Some(s) {
+            let idx = start + off;
+            while mi < matches.len() && matches[mi].end <= idx {
+                mi += 1;
+            }
+            let cell = if sel.as_ref().is_some_and(|r| r.contains(&idx)) {
+                theme::SELECTION
+            } else if matches.get(mi).is_some_and(|r| r.contains(&idx)) {
+                theme::SEARCH_MATCH
+            } else {
+                theme::CANVAS
+            };
+            if cur != Some(cell) {
                 if let Some(p) = cur {
-                    sp.push(Span::styled(std::mem::take(&mut run), style(p)));
+                    sp.push(Span::styled(std::mem::take(&mut run), p));
                 }
-                cur = Some(s);
+                cur = Some(cell);
             }
             run.push(ch);
         }
         if let Some(p) = cur {
-            sp.push(Span::styled(run, style(p)));
+            sp.push(Span::styled(run, p));
         }
         lines.push(Line::from(sp));
     }

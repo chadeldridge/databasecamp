@@ -275,10 +275,13 @@ fn mode_badge_tones_and_status_view_elapsed() {
 
     let view = state.status_view(t1);
     assert_eq!(view.mode, Some(mode_badge(AccessMode::Admin)));
-    assert_eq!(view.vim, None);
+    assert_eq!(view.vim, Some("NORMAL"));
     assert_eq!(view.connection.as_deref(), Some("prod"));
     assert_eq!(view.environment.as_deref(), Some("production"));
     assert_eq!(view.running, Some(Duration::from_secs(3)));
+
+    state.set_vim_mode(false);
+    assert_eq!(state.status_view(t1).vim, None);
 }
 
 #[test]

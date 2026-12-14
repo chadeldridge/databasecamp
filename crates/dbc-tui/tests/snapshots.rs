@@ -3,12 +3,13 @@ use std::time::{Duration, Instant};
 use datagear::*;
 use datapack::{config::parse_profiles, guard::App, session::RunOutcome};
 use dbc_app::editor::{Buffer as EditBuf, EditorMsg, Selection, SelectionKind};
+use dbc_app::input::{Key, KeyCode};
 use dbc_app::{schema::NodePath, *};
 use ratatui::{
     Terminal,
     backend::TestBackend,
     buffer::{Buffer, Cell},
-    style::Color,
+    style::{Color, Modifier},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -168,4 +169,162 @@ fn overlay_status_layout_and_rgb() {
     };
     assert!(has("S", |c| c.bg == Color::Rgb(69, 71, 90)));
     assert!(has("┌", |c| c.fg == Color::Rgb(137, 180, 250)));
+}
+
+fn send_keys(s: &mut State, keys: &[Key]) {
+    let now = Instant::now();
+    for &k in keys {
+        let _ = update(s, Message::Key(k), now);
+    }
+}
+
+fn char_keys(text: &str) -> Vec<Key> {
+    text.chars().map(|c| Key::plain(KeyCode::Char(c))).collect()
+}
+
+fn find_in_row(buf: &Buffer, y: u16, w: u16, needle: &str) -> Option<u16> {
+    let syms: Vec<String> = needle.chars().map(|c| c.to_string()).collect();
+    let len = u16::try_from(syms.len()).ok()?;
+    (0..=w.checked_sub(len)?).find(|&x| {
+        syms.iter()
+            .enumerate()
+            .all(|(i, s)| buf[(x + u16::try_from(i).unwrap_or(0), y)].symbol() == s)
+    })
+}
+
+fn five_line_editor() -> State {
+    let mut s = state_for(Some(AccessMode::View));
+    s.focus = Focus::Editor;
+    let buf = &mut s.editor.current_mut().buffer;
+    *buf = EditBuf::from_text("SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;\nSELECT 5;");
+    let pos = buf.line_to_char(2);
+    buf.set_cursor(pos, None);
+    s
+}
+
+fn editor_gutter_entries(buf: &Buffer, w: u16, h: u16) -> Vec<(String, Color)> {
+    (0..h - 1)
+        .filter_map(|y| {
+            let x = find_in_row(buf, y, w, "SELECT ")?.checked_sub(2)?;
+            Some((buf[(x, y)].symbol().to_owned(), buf[(x, y)].fg))
+        })
+        .collect()
+}
+
+#[test]
+fn status_line_shows_both_modes() {
+    let s = state_for(Some(AccessMode::View));
+    let (buf, out) = render(&s, 50, 10);
+    insta::assert_snapshot!("status_line_shows_both_modes", out);
+
+    let vx = find_in_row(&buf, 9, 50, "VIEW").expect("VIEW");
+    let nx = find_in_row(&buf, 9, 50, "NORMAL").expect("NORMAL");
+    assert!(vx < nx, "access mode must precede vim mode");
+    let (vc, nc) = (&buf[(vx, 9)], &buf[(nx, 9)]);
+    assert_eq!(
+        (vc.fg, vc.bg),
+        (Color::Rgb(17, 17, 27), Color::Rgb(166, 227, 161))
+    );
+    assert_eq!(
+        (nc.fg, nc.bg),
+        (Color::Rgb(17, 17, 27), Color::Rgb(180, 190, 254))
+    );
+    assert!(vc.modifier.contains(Modifier::BOLD) && nc.modifier.contains(Modifier::BOLD));
+    assert_ne!(vc.style(), nc.style());
+}
+
+#[test]
+fn vim_off_hides_slot() {
+    let mut s = state_for(Some(AccessMode::View));
+    s.set_vim_mode(false);
+    let (buf, out) = render(&s, 50, 10);
+    insta::assert_snapshot!("vim_off_hides_slot", out);
+    assert!(find_in_row(&buf, 9, 50, "VIEW").is_some());
+    assert!(find_in_row(&buf, 9, 50, "NORMAL").is_none());
+}
+
+#[test]
+fn relative_numbers() {
+    let (buf, out) = render(&five_line_editor(), 50, 10);
+    insta::assert_snapshot!("relative_numbers", out);
+    let (ov, bl) = (Color::Rgb(108, 112, 134), Color::Rgb(137, 180, 250));
+    assert_eq!(
+        editor_gutter_entries(&buf, 50, 10),
+        vec![
+            ("2".into(), ov),
+            ("1".into(), ov),
+            ("3".into(), bl),
+            ("1".into(), ov),
+            ("2".into(), ov),
+        ]
+    );
+}
+
+#[test]
+fn absolute_numbers_when_off() {
+    let mut s = five_line_editor();
+    s.vim_options.relative_line_numbers = false;
+    let (buf, out) = render(&s, 50, 10);
+    insta::assert_snapshot!("absolute_numbers_when_off", out);
+    let (ov, bl) = (Color::Rgb(108, 112, 134), Color::Rgb(137, 180, 250));
+    assert_eq!(
+        editor_gutter_entries(&buf, 50, 10),
+        vec![
+            ("1".into(), ov),
+            ("2".into(), ov),
+            ("3".into(), bl),
+            ("4".into(), ov),
+            ("5".into(), ov),
+        ]
+    );
+}
+
+#[test]
+fn search_prompt_rendered() {
+    let mut s = state_for(Some(AccessMode::View));
+    s.focus = Focus::Editor;
+    s.editor.current_mut().buffer = EditBuf::from_text("SELECT * FROM users;");
+    send_keys(&mut s, &char_keys("/users"));
+    let (_, out) = render(&s, 50, 10);
+    insta::assert_snapshot!("search_prompt_rendered", out);
+    assert_eq!(out.lines().last(), Some("/users"));
+
+    send_keys(&mut s, &[Key::plain(KeyCode::Esc)]);
+    send_keys(&mut s, &char_keys("?SELECT"));
+    assert_eq!(render(&s, 50, 10).1.lines().last(), Some("?SELECT"));
+
+    send_keys(&mut s, &[Key::plain(KeyCode::Esc)]);
+    s.focus = Focus::Connections;
+    send_keys(&mut s, &char_keys("/prod"));
+    assert_eq!(render(&s, 50, 10).1.lines().last(), Some("/prod"));
+}
+
+#[test]
+fn search_matches_highlighted() {
+    let mut s = state_for(Some(AccessMode::View));
+    s.focus = Focus::Editor;
+    s.editor.current_mut().buffer =
+        EditBuf::from_text("SELECT id FROM users;\nSELECT name FROM users;\nSELECT 1;");
+    let mut keys = char_keys("/users");
+    keys.push(Key::plain(KeyCode::Enter));
+    send_keys(&mut s, &keys);
+
+    let (buf, out) = render(&s, 50, 10);
+    insta::assert_snapshot!("search_matches_highlighted", out);
+    let mut matched_rows = 0;
+    for y in 0..9 {
+        if let Some(col) = find_in_row(&buf, y, 50, "users") {
+            matched_rows += 1;
+            for off in 0..5 {
+                let c = &buf[(col + off, y)];
+                assert_eq!(
+                    (c.fg, c.bg),
+                    (Color::Rgb(17, 17, 27), Color::Rgb(148, 226, 213))
+                );
+            }
+            let sx = find_in_row(&buf, y, 50, "SELECT").expect("SELECT");
+            assert_eq!(buf[(sx, y)].bg, Color::Rgb(30, 30, 46));
+        }
+    }
+    assert_eq!(matched_rows, 2);
 }

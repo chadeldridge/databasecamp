@@ -1,8 +1,8 @@
 ---
 source: crates/dbc-tui/tests/snapshots.rs
-expression: "render_text(&state, 15, 4)"
+expression: "render(&small, 15, 4).1"
 ---
  Terminal too
      small
 
- VIEW  prod [pr
+ VIEW   NORMAL

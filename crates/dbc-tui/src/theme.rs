@@ -1,6 +1,6 @@
 //! Catppuccin Mocha theme mapping from [`dbc_app::theme`] to `ratatui` styles.
 
-use dbc_app::theme::{Rgb, Theme};
+use dbc_app::theme::{Rgb, Theme, mocha};
 use dbc_app::{Level, Tone};
 use ratatui::style::{Color, Modifier, Style};
 
@@ -18,6 +18,9 @@ pub const HEADER: Style = pair(T.text, T.header);
 pub const OVERLAY: Style = pair(T.text, T.overlay);
 pub const STATUS: Style = pair(T.text, T.status_bar);
 pub const LINE_NUM: Style = pair(T.line_number, T.canvas);
+pub const LINE_NUM_CURRENT: Style = pair(mocha::BLUE, T.canvas);
+pub const VIM_BADGE: Style = pair(mocha::CRUST, mocha::LAVENDER).add_modifier(BOLD);
+pub const SEARCH_MATCH: Style = pair(mocha::CRUST, mocha::TEAL);
 pub const ACTIVE_ROW: Style = pair(T.text, T.active_row);
 pub const SELECTION: Style = pair(T.text, T.selection);
 pub const SUBTEXT: Style = Style::new().fg(color(T.subtext));

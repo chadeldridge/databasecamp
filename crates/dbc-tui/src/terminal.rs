@@ -4,11 +4,12 @@ use std::io;
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crossterm::cursor::Show;
+use crossterm::cursor::{SetCursorStyle, Show};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+use dbc_app::{State, vim::VimMode};
 
 static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PANIC_HOOK_INSTALLED: Once = Once::new();
@@ -64,9 +65,92 @@ pub fn install_panic_hook() {
     });
 }
 
+/// Maps a [`VimMode`] to its terminal cursor shape.
+#[must_use]
+pub const fn cursor_style_for_mode(mode: VimMode) -> SetCursorStyle {
+    match mode {
+        VimMode::Normal | VimMode::Visual(_) => SetCursorStyle::SteadyBlock,
+        VimMode::Insert => SetCursorStyle::SteadyBar,
+        VimMode::Replace | VimMode::OperatorPending => SetCursorStyle::SteadyUnderScore,
+    }
+}
+
+/// Computes the desired terminal cursor shape for the current application `state`.
+#[must_use]
+pub fn cursor_style(state: &State) -> SetCursorStyle {
+    let searching =
+        state.vim.is_searching() || state.pane_search.as_ref().is_some_and(|ps| ps.input_active);
+    if searching {
+        return SetCursorStyle::SteadyBar;
+    }
+    if !state.vim_mode() {
+        return SetCursorStyle::DefaultUserShape;
+    }
+    cursor_style_for_mode(state.vim.mode())
+}
+
+/// Emits a crossterm [`SetCursorStyle`] sequence to standard output.
+///
+/// # Errors
+///
+/// Returns an error if writing to standard output fails.
+pub fn set_cursor_style(style: SetCursorStyle) -> io::Result<()> {
+    execute!(io::stdout(), style)
+}
+
 fn restore_if_active() {
     if TERMINAL_ACTIVE.swap(false, Ordering::SeqCst) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+        let _ = execute!(
+            io::stdout(),
+            SetCursorStyle::DefaultUserShape,
+            LeaveAlternateScreen,
+            Show
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use crossterm::cursor::SetCursorStyle as Cs;
+    use datapack::guard::App;
+    use dbc_app::input::{Key, KeyCode};
+    use dbc_app::vim::{VimMode as Vm, VisualKind as Vk};
+    use dbc_app::{Focus, Message, State, update};
+
+    use super::{cursor_style, cursor_style_for_mode};
+
+    #[test]
+    fn cursor_style_maps_modes_and_state() {
+        for (mode, want) in [
+            (Vm::Normal, Cs::SteadyBlock),
+            (Vm::Visual(Vk::Char), Cs::SteadyBlock),
+            (Vm::Visual(Vk::Line), Cs::SteadyBlock),
+            (Vm::Visual(Vk::Block), Cs::SteadyBlock),
+            (Vm::Insert, Cs::SteadyBar),
+            (Vm::Replace, Cs::SteadyUnderScore),
+            (Vm::OperatorPending, Cs::SteadyUnderScore),
+        ] {
+            assert_eq!(cursor_style_for_mode(mode), want, "{mode:?}");
+        }
+
+        let now = Instant::now();
+        let mut s = State::new(Vec::new(), App::Studio);
+        s.focus = Focus::Editor;
+        let press = |s: &mut State, code| drop(update(s, Message::Key(Key::plain(code)), now));
+        assert_eq!(cursor_style(&s), Cs::SteadyBlock);
+        press(&mut s, KeyCode::Char('i'));
+        assert_eq!(cursor_style(&s), Cs::SteadyBar);
+        press(&mut s, KeyCode::Esc);
+        press(&mut s, KeyCode::Char('d'));
+        assert_eq!(cursor_style(&s), Cs::SteadyUnderScore);
+        press(&mut s, KeyCode::Esc);
+        press(&mut s, KeyCode::Char('/'));
+        assert_eq!(cursor_style(&s), Cs::SteadyBar);
+        press(&mut s, KeyCode::Esc);
+        s.set_vim_mode(false);
+        assert_eq!(cursor_style(&s), Cs::DefaultUserShape);
     }
 }

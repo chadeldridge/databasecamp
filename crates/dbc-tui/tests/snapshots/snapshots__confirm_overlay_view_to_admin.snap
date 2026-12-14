@@ -1,6 +1,6 @@
 ---
 source: crates/dbc-tui/tests/snapshots.rs
-expression: "render_text(&state, 100, 30)"
+expression: snap(&s)
 ---
 ┌ Connections ───────────────┐┌ Editor ────────────────────────────────────────────────────────────┐
 │  dev [dev]                 ││ Scratch 1                                                          │
@@ -31,4 +31,4 @@ expression: "render_text(&state, 100, 30)"
 │                            ││                                                                    │
 │                            ││                                                                    │
 └────────────────────────────┘└────────────────────────────────────────────────────────────────────┘
- VIEW  prod [prod]
+ VIEW   NORMAL  prod [prod]

@@ -2,18 +2,45 @@
 
 use std::time::Instant;
 
-use dbc_app::{State, theme::mocha};
+use dbc_app::vim::SearchDir;
+use dbc_app::{OverlayKind, State, theme::mocha};
 use ratatui::{
     Frame,
     layout::Rect,
     text::{Line, Span},
     widgets::Paragraph,
 };
+use unicode_width::UnicodeWidthStr;
 
 use crate::theme;
 
+fn active_search_prompt(state: &State) -> Option<(char, &str)> {
+    if let Some((dir, pat)) = state.vim.search_prompt() {
+        let prefix = match dir {
+            SearchDir::Forward => '/',
+            SearchDir::Backward => '?',
+        };
+        return Some((prefix, pat));
+    }
+    state
+        .pane_search
+        .as_ref()
+        .filter(|ps| ps.input_active)
+        .map(|ps| ('/', ps.pattern.as_str()))
+}
+
 pub fn render(state: &State, frame: &mut Frame, area: Rect, now: Instant) {
     if area.is_empty() {
+        return;
+    }
+    if let Some((prefix, pat)) = active_search_prompt(state) {
+        let prompt = format!("{prefix}{pat}");
+        frame.render_widget(Paragraph::new(prompt.as_str()).style(theme::STATUS), area);
+        if state.overlay_kind() == OverlayKind::None {
+            let w = u16::try_from(prompt.width()).unwrap_or(u16::MAX);
+            let cx = area.x.saturating_add(w).min(area.right().saturating_sub(1));
+            frame.set_cursor_position((cx, area.y));
+        }
         return;
     }
     let v = state.status_view(now);
@@ -26,7 +53,10 @@ pub fn render(state: &State, frame: &mut Frame, area: Rect, now: Instant) {
         ));
     }
     if let Some(vim) = v.vim {
-        s.push(Span::styled(format!(" {vim} "), fg(mocha::SUBTEXT1)));
+        if !s.is_empty() {
+            s.push(Span::styled(" ", theme::STATUS));
+        }
+        s.push(Span::styled(format!(" {vim} "), theme::VIM_BADGE));
     }
     match v.connection {
         Some(conn) => {

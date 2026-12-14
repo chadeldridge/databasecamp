@@ -1,6 +1,6 @@
 ---
 source: crates/dbc-tui/tests/snapshots.rs
-expression: "render_text(&state, 50, 10)"
+expression: "render(&s, 50, 10).1"
 ---
 ┌ Editor ────────────────────────────────────────┐
 │ Scratch 1                                      │
@@ -11,4 +11,4 @@ expression: "render_text(&state, 50, 10)"
 │                                                │
 │                                                │
 └────────────────────────────────────────────────┘
- EDIT  prod [prod]
+ EDIT   NORMAL  prod [prod]
