@@ -19,6 +19,7 @@ allow = [
     "Zlib",
     "MPL-2.0",
     "CDLA-Permissive-2.0",
+    "BSL-1.0",
 ]
 unused-allowed-license = "allow"
 confidence-threshold = 0.8

@@ -25,6 +25,7 @@ unicode-width.workspace = true
 tracing.workspace = true
 secrecy.workspace = true
 thiserror.workspace = true
+arboard.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

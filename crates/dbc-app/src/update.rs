@@ -10,16 +10,17 @@ use crate::editor::EditorMsg;
 use crate::effect::Effect;
 use crate::input::Key;
 use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolution};
-use crate::message::{Message, ModeChangeReason};
+use crate::message::{Message, ModeChangeReason, PasteSpec};
 use crate::mode::format_idle_duration;
 use crate::state::{
     ConfirmState, Conn, Focus, Overlay, OverlayKind, RunChoice, RunChoiceState, RunState, State,
 };
-use crate::vim::registers::Register;
-use crate::vim::{self, VimMode, VimOutcome};
+use crate::vim::registers::{Register, RegisterKind};
+use crate::vim::{self, ClipboardPolicy, VimMode, VimOutcome};
 
 const ALREADY_RUNNING_MSG: &str = "a query is already running — F8 cancels";
 const SCOUT_LOCKED_MSG: &str = "DataScout is locked to VIEW";
+const CLIPBOARD_UNAVAILABLE_MSG: &str = "clipboard unavailable; used the unnamed register";
 
 /// Applies `msg` to `state` at monotonic time `now` and returns any effects to run.
 ///
@@ -117,6 +118,9 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::OpenPalette { .. } => Vec::new(),
         Message::SetStatus(text) => set_status(state, text),
         Message::Yank { .. } => handle_yank(state, msg),
+        Message::PasteClipboard(paste) => vec![Effect::ClipboardGet { paste }],
+        Message::ClipboardText { text, paste } => handle_clipboard_text(state, text, paste, now),
+        Message::ClipboardFailed { paste } => handle_clipboard_failed(state, paste, now),
         Message::ReplayVimKeys(keys) => replay_vim_keys(state, keys, now),
     }
 }
@@ -152,18 +156,81 @@ fn replay_vim_keys(state: &mut State, keys: Vec<Key>, now: Instant) -> Vec<Effec
 }
 
 fn handle_yank(state: &mut State, msg: Message) -> Vec<Effect> {
-    if let Message::Yank {
+    let Message::Yank {
         text,
         kind,
         register,
+        is_yank,
     } = msg
+    else {
+        return Vec::new();
+    };
+    state.vim.registers_mut().set(
+        register,
+        Register {
+            text: text.clone(),
+            kind,
+        },
+    );
+    let copy = register == '+'
+        || match state.vim_options.use_system_clipboard {
+            ClipboardPolicy::Always => true,
+            ClipboardPolicy::OnYank => is_yank,
+            ClipboardPolicy::Never => false,
+        };
+    if copy {
+        vec![Effect::ClipboardSet(text)]
+    } else {
+        Vec::new()
+    }
+}
+
+fn handle_clipboard_text(
+    state: &mut State,
+    text: String,
+    paste: PasteSpec,
+    now: Instant,
+) -> Vec<Effect> {
+    let kind = if text.ends_with('\n') {
+        RegisterKind::Linewise
+    } else {
+        RegisterKind::Charwise
+    };
+    let reg = Register { text, kind };
+    apply_register_put(state, &reg, paste, now)
+}
+
+fn handle_clipboard_failed(
+    state: &mut State,
+    paste: Option<PasteSpec>,
+    now: Instant,
+) -> Vec<Effect> {
+    state.status.set_info(CLIPBOARD_UNAVAILABLE_MSG);
+    if let Some(spec) = paste
+        && let Some(reg) = state.vim.registers().get('"').cloned()
     {
-        state
-            .vim
-            .registers_mut()
-            .set(register, Register { text, kind });
+        return apply_register_put(state, &reg, spec, now);
     }
     Vec::new()
+}
+
+fn apply_register_put(
+    state: &mut State,
+    reg: &Register,
+    paste: PasteSpec,
+    now: Instant,
+) -> Vec<Effect> {
+    let msgs = vim::apply_put_register(
+        &state.editor.current().buffer,
+        reg,
+        paste.before,
+        paste.count,
+    );
+    let mut effects = Vec::new();
+    for m in msgs {
+        effects.extend(update(state, m, now));
+    }
+    effects
 }
 
 fn apply_editor_msg(state: &mut State, msg: crate::editor::EditorMsg) -> Vec<Effect> {

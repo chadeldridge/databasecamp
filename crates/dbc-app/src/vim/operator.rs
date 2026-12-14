@@ -114,7 +114,7 @@ pub(crate) fn apply_op(op: Operator, r: &OpRange, b: &Buffer, reg: char) -> (Vec
                     lw && r.range.end > r.range.start && b.char_at(r.range.end - 1) == Some('\n'),
                 );
             if !r.range.is_empty() || lw {
-                msgs.push(yank_msg(r, b, reg));
+                msgs.push(yank_msg(r, b, reg, false));
             }
             if r.range.start < end {
                 msgs.push(edit(r.range.start..end, String::new()));
@@ -122,7 +122,7 @@ pub(crate) fn apply_op(op: Operator, r: &OpRange, b: &Buffer, reg: char) -> (Vec
             (msgs, true)
         }
         Operator::Yank if !r.range.is_empty() || lw => {
-            let mut msgs = vec![yank_msg(r, b, reg)];
+            let mut msgs = vec![yank_msg(r, b, reg, true)];
             if !lw && r.range.start < b.cursor() {
                 msgs.push(move_to(r.range.start));
             }
@@ -136,7 +136,7 @@ pub(crate) fn apply_op(op: Operator, r: &OpRange, b: &Buffer, reg: char) -> (Vec
     }
 }
 
-fn yank_msg(r: &OpRange, b: &Buffer, register: char) -> Message {
+fn yank_msg(r: &OpRange, b: &Buffer, register: char, is_yank: bool) -> Message {
     let mut text = b.slice(r.range.clone());
     if r.kind == RegisterKind::Linewise && !text.ends_with('\n') {
         text.push('\n');
@@ -145,6 +145,7 @@ fn yank_msg(r: &OpRange, b: &Buffer, register: char) -> Message {
         text,
         kind: r.kind,
         register,
+        is_yank,
     }
 }
 
@@ -173,7 +174,7 @@ fn apply_delete(r: &OpRange, b: &Buffer, reg: char) -> Vec<Message> {
     };
     vec![
         Message::Editor(EditorMsg::BeginUndoGroup),
-        yank_msg(r, b, reg),
+        yank_msg(r, b, reg, false),
         edit(del_range, String::new()),
         move_to(cursor),
         Message::Editor(EditorMsg::EndUndoGroup),
