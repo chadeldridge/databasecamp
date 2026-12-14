@@ -201,6 +201,9 @@ pub(crate) fn apply_put(b: &Buffer, reg: &Register, count: usize, before: bool) 
     if reg.text.is_empty() {
         return Vec::new();
     }
+    if reg.kind == RegisterKind::Blockwise {
+        return crate::vim::visual::apply_block_put(b, reg, count, before);
+    }
     let (n, cur) = (count.max(1), b.cursor());
     let (ls, le) = line_bounds(b, cur);
     let (at, ins, cursor) = if reg.kind == RegisterKind::Linewise {
@@ -275,11 +278,16 @@ pub(crate) fn apply_replace(b: &Buffer, count: usize, ch: char) -> Option<Vec<Me
 /// Generates messages for `J` (join `count.max(2)` lines with one space).
 pub(crate) fn apply_join(b: &Buffer, count: usize) -> Vec<Message> {
     let start_line = b.char_to_line(b.cursor());
+    apply_join_lines(b, start_line, start_line.saturating_add(count.max(2) - 1))
+}
+
+/// Joins inclusive lines `start_line..=end_line` (clamped to the last logical line) with one space.
+pub(crate) fn apply_join_lines(b: &Buffer, start_line: usize, end_line: usize) -> Vec<Message> {
     let max_line = b.line_count().saturating_sub(1);
     if start_line >= max_line {
         return Vec::new();
     }
-    let end_line = start_line.saturating_add(count.max(2) - 1).min(max_line);
+    let end_line = end_line.min(max_line);
     let start = b.line_to_char(start_line);
     let end = b.line_to_char(end_line) + b.line_len(end_line);
     let mut acc = b.line_text(start_line);
@@ -349,7 +357,7 @@ fn apply_case(r: &OpRange, b: &Buffer, upper: bool) -> Vec<Message> {
     replace_and_move(b, r.range.clone(), dst, r.range.start)
 }
 
-fn replace_and_move(
+pub(crate) fn replace_and_move(
     b: &Buffer,
     range: Range<usize>,
     new_text: String,
@@ -378,7 +386,7 @@ fn dedent_line(line: &str) -> &str {
     &line[spaces..]
 }
 
-fn toggle_char_case(c: char) -> char {
+pub(crate) fn toggle_char_case(c: char) -> char {
     if c.is_lowercase() {
         single_char(c.to_uppercase()).unwrap_or(c)
     } else if c.is_uppercase() {
