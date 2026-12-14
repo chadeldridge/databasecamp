@@ -7,6 +7,9 @@ pub mod options;
 pub mod registers;
 pub mod search;
 pub mod textobj;
+pub mod visual;
+
+use std::ops::RangeInclusive;
 
 pub use motion::{FindKind, Motion, MotionKind, Target};
 pub use operator::{OpRange, Operator};
@@ -101,6 +104,9 @@ pub struct VimState {
     last_change: Option<RecordedChange>,
     recording: Option<RecordedChange>,
     replaying: bool,
+    visual_anchor: Option<usize>,
+    visual_dollar: bool,
+    last_visual_lines: Option<RangeInclusive<usize>>,
 }
 
 impl Default for VimState {
@@ -126,7 +132,16 @@ impl VimState {
             last_change: None,
             recording: None,
             replaying: false,
+            visual_anchor: None,
+            visual_dollar: false,
+            last_visual_lines: None,
         }
+    }
+
+    /// Returns the normalized inclusive line span (`min..=max`) of the most recent Visual selection.
+    #[must_use]
+    pub fn last_visual_lines(&self) -> Option<RangeInclusive<usize>> {
+        self.last_visual_lines.clone()
     }
 
     /// Marks whether the engine is currently replaying keys from [`Message::ReplayVimKeys`].
@@ -251,6 +266,11 @@ impl VimState {
         if matches!(self.mode, VimMode::Insert | VimMode::Replace) {
             self.mode = VimMode::Normal;
             Some(Message::Editor(EditorMsg::EndUndoGroup))
+        } else if matches!(self.mode, VimMode::Visual(_)) {
+            self.visual_anchor = None;
+            self.visual_dollar = false;
+            self.mode = VimMode::Normal;
+            Some(visual::clear_selection())
         } else {
             if self.mode == VimMode::OperatorPending {
                 self.mode = VimMode::Normal;
@@ -283,10 +303,11 @@ pub fn handle(vim: &mut VimState, buf: &Buffer, key: Key, opts: &VimOptions) -> 
         handle_search_input(vim, buf, key, *opts)
     } else {
         match vim.mode {
-            VimMode::Normal | VimMode::OperatorPending => handle_normal(vim, buf, key, *opts),
+            VimMode::Normal | VimMode::OperatorPending | VimMode::Visual(_) => {
+                handle_normal(vim, buf, key, *opts)
+            }
             VimMode::Insert => handle_insert(vim, buf, key, false),
             VimMode::Replace => handle_insert(vim, buf, key, true),
-            VimMode::Visual(_) => Vec::new(),
         }
     };
     if !vim.replaying && vim.is_idle_normal() {
@@ -300,7 +321,7 @@ const fn is_count_digit(code: KeyCode, has_count: bool) -> bool {
 }
 
 fn record_key(vim: &mut VimState, key: Key) {
-    if vim.replaying {
+    if vim.replaying || matches!(vim.mode, VimMode::Visual(_)) {
         return;
     }
     let in_count_slot = vim.search_input.is_none()
@@ -337,16 +358,31 @@ const fn is_global_chord(key: Key) -> bool {
             ))
 }
 
-fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key, opts: VimOptions) -> Vec<Message> {
-    if key.mods.ctrl {
-        let count = vim.count.take().unwrap_or(1).max(1);
-        let busy = vim.pending_op.is_some() || vim.prefix != PendingPrefix::None;
-        let _ = cancel_op(vim);
-        return if !busy && key.code == KeyCode::Char('r') {
-            vec![Message::Editor(EditorMsg::Redo(count))]
+fn handle_ctrl(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec<Message> {
+    if let VimMode::Visual(kind) = vim.mode {
+        vim.count = None;
+        vim.prefix = PendingPrefix::None;
+        return if code == KeyCode::Char('v') {
+            toggle_visual_kind(vim, buf, kind, VisualKind::Block)
         } else {
             Vec::new()
         };
+    }
+    let count = vim.count.take().unwrap_or(1).max(1);
+    let busy = vim.pending_op.is_some() || vim.prefix != PendingPrefix::None;
+    let _ = cancel_op(vim);
+    if !busy && code == KeyCode::Char('r') {
+        vec![Message::Editor(EditorMsg::Redo(count))]
+    } else if !busy && code == KeyCode::Char('v') {
+        enter_visual(vim, buf, VisualKind::Block)
+    } else {
+        Vec::new()
+    }
+}
+
+fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key, opts: VimOptions) -> Vec<Message> {
+    if key.mods.ctrl {
+        return handle_ctrl(vim, buf, key.code);
     }
     if vim.prefix != PendingPrefix::None {
         return handle_pending_prefix(vim, buf, key.code);
@@ -377,11 +413,19 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key, opts: VimOptions) -
         KeyCode::Char('F') => return set_find_prefix(vim, FindKind::Back),
         KeyCode::Char('t') => return set_find_prefix(vim, FindKind::TillFwd),
         KeyCode::Char('T') => return set_find_prefix(vim, FindKind::TillBack),
-        KeyCode::Char('i' | 'a') if vim.pending_op.is_some() => {
+        KeyCode::Char('i' | 'a')
+            if vim.pending_op.is_some() || matches!(vim.mode, VimMode::Visual(_)) =>
+        {
             vim.prefix = PendingPrefix::TextObj(key.code == KeyCode::Char('a'));
             return Vec::new();
         }
-        KeyCode::Esc => return cancel_op(vim),
+        KeyCode::Esc => {
+            return if matches!(vim.mode, VimMode::Visual(_)) {
+                exit_visual(vim, buf)
+            } else {
+                cancel_op(vim)
+            };
+        }
         _ => {}
     }
     if let Some(op) =
@@ -392,7 +436,7 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key, opts: VimOptions) -
     match key.code {
         KeyCode::Char(';' | ',') => {
             let Some((k, ch)) = vim.last_find else {
-                return cancel_op(vim);
+                return abort_pending(vim);
             };
             let kind = if key.code == KeyCode::Char(',') {
                 k.reverse()
@@ -416,6 +460,8 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key, opts: VimOptions) -
         code => {
             if let Some(m) = normal_motion(code) {
                 finish_motion(vim, buf, m)
+            } else if let VimMode::Visual(kind) = vim.mode {
+                handle_visual_action(vim, buf, kind, code)
             } else if vim.pending_op.is_some() {
                 cancel_op(vim)
             } else {
@@ -432,20 +478,24 @@ fn handle_pending_prefix(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec
             KeyCode::Char('g') => finish_motion(vim, buf, Motion::FileStart),
             KeyCode::Char('U') => handle_op_key(vim, buf, Operator::Upper),
             KeyCode::Char('u') => handle_op_key(vim, buf, Operator::Lower),
-            _ => cancel_op(vim),
+            _ => abort_pending(vim),
         },
         PendingPrefix::Find(kind) => match code {
             KeyCode::Char(ch) if !ch.is_control() => {
                 vim.last_find = Some((kind, ch));
                 finish_find(vim, buf, kind, ch, false)
             }
-            _ => cancel_op(vim),
+            _ => abort_pending(vim),
         },
         PendingPrefix::Replace => {
             let count = vim.count.take().unwrap_or(0);
             match code {
                 KeyCode::Char(ch) if !ch.is_control() => {
-                    if let Some(msgs) = operator::apply_replace(buf, count, ch) {
+                    if let VimMode::Visual(kind) = vim.mode {
+                        finish_visual_with(vim, buf, kind, |sel| {
+                            visual::apply_replace(buf, sel, ch)
+                        })
+                    } else if let Some(msgs) = operator::apply_replace(buf, count, ch) {
                         vim.commit_recording();
                         msgs
                     } else {
@@ -459,7 +509,7 @@ fn handle_pending_prefix(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec
             if let Some(obj) = textobj_for_key(code, around) {
                 finish_textobj(vim, buf, obj)
             } else {
-                cancel_op(vim)
+                abort_pending(vim)
             }
         }
         PendingPrefix::None => Vec::new(),
@@ -467,6 +517,9 @@ fn handle_pending_prefix(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec
 }
 
 fn handle_op_key(vim: &mut VimState, buf: &Buffer, op: Operator) -> Vec<Message> {
+    if let VimMode::Visual(kind) = vim.mode {
+        return finish_visual_op(vim, buf, kind, op);
+    }
     match vim.pending_op {
         Some(p) if p.op == op => {
             let count = combine_opt_counts(p.op_count, vim.count.take());
@@ -538,8 +591,37 @@ fn cancel_op(vim: &mut VimState) -> Vec<Message> {
     Vec::new()
 }
 
+fn abort_pending(vim: &mut VimState) -> Vec<Message> {
+    if matches!(vim.mode, VimMode::Visual(_)) {
+        vim.count = None;
+        vim.prefix = PendingPrefix::None;
+        Vec::new()
+    } else {
+        cancel_op(vim)
+    }
+}
+
 fn finish_motion(vim: &mut VimState, buf: &Buffer, m: Motion) -> Vec<Message> {
     let mc = vim.count.take();
+    if let VimMode::Visual(kind) = vim.mode {
+        let goal = if kind == VisualKind::Block && vim.visual_dollar {
+            Some(usize::MAX)
+        } else {
+            buf.goal_col()
+        };
+        let Some(mut t) = motion::apply(m, buf, buf.cursor(), mc.unwrap_or(0), goal) else {
+            return Vec::new();
+        };
+        if kind == VisualKind::Block {
+            if m == Motion::LineEnd {
+                vim.visual_dollar = true;
+                t.desired_col = Some(usize::MAX);
+            } else if !matches!(m, Motion::Up | Motion::Down) {
+                vim.visual_dollar = false;
+            }
+        }
+        return visual_move(vim, buf, kind, t);
+    }
     let Some(p) = vim.pending_op else {
         return apply_motion(buf, m, mc.unwrap_or(0));
     };
@@ -557,6 +639,13 @@ fn finish_find(
     skip: bool,
 ) -> Vec<Message> {
     let mc = vim.count.take();
+    if let VimMode::Visual(kind) = vim.mode {
+        let Some(t) = motion::apply_find(k, ch, buf, buf.cursor(), mc.unwrap_or(0), skip) else {
+            return Vec::new();
+        };
+        vim.visual_dollar = false;
+        return visual_move(vim, buf, kind, t);
+    }
     let Some(p) = vim.pending_op else {
         return apply_find_motion(buf, k, ch, mc.unwrap_or(0), skip);
     };
@@ -612,6 +701,18 @@ const fn textobj_for_key(code: KeyCode, around: bool) -> Option<TextObject> {
 
 fn finish_textobj(vim: &mut VimState, buf: &Buffer, obj: TextObject) -> Vec<Message> {
     let mc = vim.count.take();
+    if let VimMode::Visual(kind) = vim.mode {
+        let Some(r) = textobj::select(obj, buf, buf.cursor(), mc.unwrap_or(0)) else {
+            return Vec::new();
+        };
+        if r.range.is_empty() {
+            return Vec::new();
+        }
+        let (anchor, head) = (r.range.start, buf.prev_grapheme(r.range.end));
+        vim.visual_anchor = Some(anchor);
+        vim.visual_dollar = false;
+        return vec![move_to(head), visual::set_selection(anchor, head, kind)];
+    }
     let Some(p) = vim.pending_op else {
         return cancel_op(vim);
     };
@@ -647,15 +748,11 @@ fn handle_search_input(
         return Vec::new();
     };
     match key.code {
-        KeyCode::Esc => {
-            let _ = cancel_op(vim);
-            restore_cursor(buf, inp.saved_cursor)
-        }
+        KeyCode::Esc => cancel_search_input(vim, buf, inp.saved_cursor),
         KeyCode::Enter => commit_search(vim, buf, inp, opts),
         KeyCode::Backspace => {
             if inp.pattern.pop().is_none() {
-                let _ = cancel_op(vim);
-                restore_cursor(buf, inp.saved_cursor)
+                cancel_search_input(vim, buf, inp.saved_cursor)
             } else {
                 preview_search(vim, buf, inp, opts)
             }
@@ -677,7 +774,7 @@ fn preview_search(
     inp: SearchInput,
     opts: VimOptions,
 ) -> Vec<Message> {
-    let msgs = if vim.pending_op.is_some() {
+    let mut msgs = if vim.pending_op.is_some() {
         Vec::new()
     } else if inp.pattern.is_empty() {
         restore_cursor(buf, inp.saved_cursor)
@@ -688,7 +785,31 @@ fn preview_search(
             |(t, _)| vec![move_to(t.cursor)],
         )
     };
+    if let VimMode::Visual(kind) = vim.mode {
+        let head = msgs
+            .iter()
+            .find_map(|m| match m {
+                Message::Editor(EditorMsg::MoveTo { cursor, .. }) => Some(*cursor),
+                _ => None,
+            })
+            .unwrap_or_else(|| buf.cursor());
+        let anchor = vim.visual_anchor.unwrap_or(inp.saved_cursor);
+        msgs.push(visual::set_selection(anchor, head, kind));
+    }
     vim.search_input = Some(inp);
+    msgs
+}
+
+fn cancel_search_input(vim: &mut VimState, buf: &Buffer, saved: usize) -> Vec<Message> {
+    let mut msgs = restore_cursor(buf, saved);
+    if let VimMode::Visual(kind) = vim.mode {
+        vim.count = None;
+        vim.prefix = PendingPrefix::None;
+        let anchor = vim.visual_anchor.unwrap_or(saved);
+        msgs.push(visual::set_selection(anchor, saved, kind));
+    } else {
+        let _ = cancel_op(vim);
+    }
     msgs
 }
 
@@ -755,8 +876,7 @@ fn run_search(
         .pending_op
         .map_or(mc, |p| combine_opt_counts(p.op_count, mc));
     let Some((target, wrapped)) = motion::apply_search(buf, from, query, count.unwrap_or(0)) else {
-        let _ = cancel_op(vim);
-        let mut msgs = restore_cursor(buf, op_from);
+        let mut msgs = cancel_search_input(vim, buf, op_from);
         msgs.push(Message::SetStatus(format!(
             "Pattern not found: {}",
             query.pattern
@@ -771,6 +891,13 @@ fn run_search(
             count,
             buf,
         )
+    } else if let VimMode::Visual(kind) = vim.mode {
+        vim.visual_dollar = false;
+        let anchor = vim.visual_anchor.unwrap_or(op_from);
+        vec![
+            move_to(target.cursor),
+            visual::set_selection(anchor, target.cursor, kind),
+        ]
     } else {
         vec![move_to(target.cursor)]
     };
@@ -860,6 +987,8 @@ fn handle_normal_mode_entry(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> 
             ],
         ),
         KeyCode::Char('R') => enter(vim, VimMode::Replace, vec![begin]),
+        KeyCode::Char('v') => enter_visual(vim, buf, VisualKind::Char),
+        KeyCode::Char('V') => enter_visual(vim, buf, VisualKind::Line),
         KeyCode::Char(':') => vec![Message::OpenPalette {
             prefill: ":".to_owned(),
         }],
@@ -945,6 +1074,134 @@ fn replay_last_change(vim: &VimState, count: Option<usize>) -> Vec<Message> {
 
 fn enter(vim: &mut VimState, mode: VimMode, msgs: Vec<Message>) -> Vec<Message> {
     vim.mode = mode;
+    msgs
+}
+
+fn enter_visual(vim: &mut VimState, buf: &Buffer, kind: VisualKind) -> Vec<Message> {
+    let cur = buf.cursor();
+    vim.clear_pending();
+    (
+        vim.recording,
+        vim.visual_anchor,
+        vim.visual_dollar,
+        vim.mode,
+    ) = (None, Some(cur), false, VimMode::Visual(kind));
+    vec![visual::set_selection(cur, cur, kind)]
+}
+
+fn exit_visual(vim: &mut VimState, buf: &Buffer) -> Vec<Message> {
+    let cur = buf.cursor();
+    let _ = take_visual(vim, buf, VisualKind::Char);
+    let clamped = motion::clamp_normal_cursor(buf, buf.char_to_line(cur), cur);
+    let clear = visual::clear_selection();
+    if clamped == cur {
+        vec![clear]
+    } else {
+        vec![clear, move_to(clamped)]
+    }
+}
+
+fn toggle_visual_kind(
+    vim: &mut VimState,
+    buf: &Buffer,
+    cur_k: VisualKind,
+    k: VisualKind,
+) -> Vec<Message> {
+    if cur_k == k {
+        return exit_visual(vim, buf);
+    }
+    let cur = buf.cursor();
+    let anchor = vim.visual_anchor.unwrap_or(cur);
+    (vim.count, vim.prefix, vim.visual_dollar, vim.mode) =
+        (None, PendingPrefix::None, false, VimMode::Visual(k));
+    vec![visual::set_selection(anchor, cur, k)]
+}
+
+fn visual_move(vim: &VimState, buf: &Buffer, kind: VisualKind, t: Target) -> Vec<Message> {
+    let anchor = vim.visual_anchor.unwrap_or_else(|| buf.cursor());
+    let mv = Message::Editor(EditorMsg::MoveTo {
+        cursor: t.cursor,
+        desired_col: t.desired_col,
+    });
+    vec![mv, visual::set_selection(anchor, t.cursor, kind)]
+}
+
+fn handle_visual_action(
+    vim: &mut VimState,
+    buf: &Buffer,
+    kind: VisualKind,
+    code: KeyCode,
+) -> Vec<Message> {
+    match code {
+        KeyCode::Char('r') => {
+            vim.prefix = PendingPrefix::Replace;
+            Vec::new()
+        }
+        KeyCode::Char('v') => toggle_visual_kind(vim, buf, kind, VisualKind::Char),
+        KeyCode::Char('V') => toggle_visual_kind(vim, buf, kind, VisualKind::Line),
+        KeyCode::Char(':') => {
+            let mut msgs = exit_visual(vim, buf);
+            msgs.push(Message::OpenPalette {
+                prefill: ":'<,'>".to_owned(),
+            });
+            msgs
+        }
+        KeyCode::Char('x') => finish_visual_op(vim, buf, kind, Operator::Delete),
+        KeyCode::Char('~') => finish_visual_with(vim, buf, kind, |sel| {
+            visual::apply_transform(buf, sel, |s| {
+                s.chars().map(operator::toggle_char_case).collect()
+            })
+        }),
+        KeyCode::Char('J') => {
+            finish_visual_with(vim, buf, kind, |sel| visual::apply_join(buf, sel))
+        }
+        _ => {
+            vim.count = None;
+            Vec::new()
+        }
+    }
+}
+
+fn take_visual(vim: &mut VimState, buf: &Buffer, kind: VisualKind) -> visual::VisualSel {
+    let head = buf.cursor();
+    let anchor = vim.visual_anchor.take().unwrap_or(head);
+    let dollar = std::mem::take(&mut vim.visual_dollar);
+    vim.last_visual_lines = Some(visual::line_span(buf, anchor, head));
+    vim.clear_pending();
+    vim.mode = VimMode::Normal;
+    visual::VisualSel {
+        kind,
+        anchor,
+        head,
+        dollar,
+    }
+}
+
+fn finish_visual_with(
+    vim: &mut VimState,
+    buf: &Buffer,
+    kind: VisualKind,
+    f: impl FnOnce(visual::VisualSel) -> Vec<Message>,
+) -> Vec<Message> {
+    let sel = take_visual(vim, buf, kind);
+    let mut msgs = vec![visual::clear_selection()];
+    msgs.extend(f(sel));
+    msgs
+}
+
+fn finish_visual_op(
+    vim: &mut VimState,
+    buf: &Buffer,
+    kind: VisualKind,
+    op: Operator,
+) -> Vec<Message> {
+    let sel = take_visual(vim, buf, kind);
+    let (op_msgs, enter_insert) = visual::apply_operator(op, buf, sel, '"');
+    if enter_insert {
+        vim.mode = VimMode::Insert;
+    }
+    let mut msgs = vec![visual::clear_selection()];
+    msgs.extend(op_msgs);
     msgs
 }
 
@@ -1202,5 +1459,43 @@ mod tests {
         );
         feed(&mut s, "Z");
         assert!(s.editor.current().buffer.text().starts_with("Zalpha"));
+    }
+
+    #[test]
+    fn colon_in_visual_prefills_range() {
+        let mut s = State::new(vec![], App::Studio);
+        s.focus = Focus::Editor;
+        s.editor.current_mut().buffer = Buffer::from_text("l0\nl1\nl2\nl3");
+        feed(&mut s, "v2j");
+        assert!(
+            s.vim.mode() == VimMode::Visual(VisualKind::Char)
+                && s.editor.current().buffer.selection().is_some()
+        );
+        let VimOutcome::Handled(msgs) = handle(
+            &mut s.vim,
+            &s.editor.current().buffer,
+            Key::plain(KeyCode::Char(':')),
+            &s.vim_options,
+        ) else {
+            panic!("expected Handled");
+        };
+        assert_eq!(
+            (s.vim.mode(), s.vim.last_visual_lines()),
+            (VimMode::Normal, Some(0..=2))
+        );
+        assert!(matches!(
+            msgs.as_slice(),
+            [Message::Editor(EditorMsg::SetSelection(None)), Message::OpenPalette { prefill }]
+                if prefill == ":'<,'>"
+        ));
+        for m in msgs {
+            let _ = update(&mut s, m, Instant::now());
+        }
+        assert!(s.editor.current().buffer.selection().is_none());
+        feed(&mut s, "Vk<Esc>");
+        assert_eq!(
+            (s.vim.mode(), s.vim.last_visual_lines()),
+            (VimMode::Normal, Some(1..=2))
+        );
     }
 }

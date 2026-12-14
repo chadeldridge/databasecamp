@@ -1,0 +1,101 @@
+[[case]]
+name = "vjd deletes charwise across lines"
+before = "‸abc\ndef\nghi"
+keys = "vjd"
+after = "‸ef\nghi"
+register = { name = "\"", text = "abc\nd", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "Vjd deletes linewise"
+before = "‸one\ntwo\nthree"
+keys = "Vjd"
+after = "‸three"
+register = { name = "\"", text = "one\ntwo\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "Ctrl-v j l d removes 2x2 block"
+before = "‸abcd\nefgh\nijkl"
+keys = "<C-v>jld"
+after = "‸cd\ngh\nijkl"
+register = { name = "\"", text = "ab\nef", kind = "blockwise" }
+nvim = "0.11"
+[[case]]
+name = "Ctrl-v j dollar d extends each line to line end"
+before = "a‸bcdef\nghi\njkl"
+keys = "<C-v>j$d"
+after = "‸a\ng\njkl"
+register = { name = "\"", text = "bcdef\nhi", kind = "blockwise" }
+nvim = "0.11"
+[[case]]
+name = "viwy then P yanks and puts word before cursor"
+before = "foo ‸bar baz"
+keys = "viwyP"
+after = "foo ba‸rbar baz"
+register = { name = "\"", text = "bar", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "vipd deletes paragraph"
+before = "a\n‸b\n\nc"
+keys = "vipd"
+after = "‸\nc"
+nvim = "0.11"
+[[case]]
+name = "Vj greater-than indents selected lines"
+before = "‸abc\ndef\nghi"
+keys = "Vj>"
+after = "    ‸abc\n    def\nghi"
+nvim = "0.11"
+[[case]]
+name = "vl tilde toggles case of selection"
+before = "‸abc"
+keys = "vl~"
+after = "‸ABc"
+nvim = "0.11"
+[[case]]
+name = "v3lx deletes charwise selection"
+before = "‸abcdef"
+keys = "v3lx"
+after = "‸ef"
+register = { name = "\"", text = "abcd", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "v then Esc leaves buffer unchanged in Normal mode"
+before = "a‸bc"
+keys = "v<Esc>"
+after = "a‸bc"
+mode = "normal"
+nvim = "0.11"
+[[case]]
+name = "Vy yanks line with linewise register"
+before = "a\n‸bc\nd"
+keys = "Vy"
+after = "a\n‸bc\nd"
+register = { name = "\"", text = "bc\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "Ctrl-v j y then p pastes blockwise"
+before = "‸ab\ncd"
+keys = "<C-v>jyp"
+after = "a‸ab\nccd"
+register = { name = "\"", text = "a\nc", kind = "blockwise" }
+nvim = "0.11"
+[[case]]
+name = "visual c, gU, gu, dedent, J"
+before = "    ‸foo BAR\n    baz"
+keys = "Vj<lt>vegUwveguj0v2lcX<Esc>kVjJ"
+after = "FOO bar‸ X"
+mode = "normal"
+nvim = "0.11"
+[[case]]
+name = "block visual r and paste below end of buffer"
+before = "‸abcd\nefgh\nx"
+keys = "<C-v>jlrx<C-v>jy2jp"
+after = "xxcd\nxxgh\nx‸x\n x"
+nvim = "0.11"
+[[case]]
+name = "switching v to V deletes whole line and vv exits visual"
+before = "a‸bc\ndef"
+keys = "vvvVd"
+after = "‸def"
+mode = "normal"
+nvim = "0.11"
