@@ -44,6 +44,8 @@ pub enum ContextPredicate {
     Global,
     /// Matches when no overlay is open and the given pane is focused.
     Focus(Focus),
+    /// Matches when no overlay is open, Vim mode is active, and the given pane is focused.
+    FocusVim(Focus),
     /// Matches only while the given modal overlay is open.
     Overlay(OverlayKind),
 }
@@ -168,8 +170,16 @@ pub fn default_message(id: &CommandId, args: &Args) -> Option<Message> {
         ("select-tab", Some(s)) => Some(M::Tabs(T::Select(s.parse().ok()?))),
         ("select-last-tab", _) => Some(M::Tabs(T::SelectLast)),
         ("list-move", Some(s)) => Some(M::Connections(ListMsg::Move(s.parse().ok()?))),
+        ("list-first", _) => Some(M::Connections(ListMsg::First)),
+        ("list-last", _) => Some(M::Connections(ListMsg::Last)),
+        ("list-half-page-down", _) => Some(M::Connections(ListMsg::HalfPageDown)),
+        ("list-half-page-up", _) => Some(M::Connections(ListMsg::HalfPageUp)),
         ("list-activate", _) => Some(M::Connections(ListMsg::Activate)),
         ("tree-move", Some(s)) => Some(M::Schema(TreeMsg::Move(s.parse().ok()?))),
+        ("tree-first", _) => Some(M::Schema(TreeMsg::First)),
+        ("tree-last", _) => Some(M::Schema(TreeMsg::Last)),
+        ("tree-half-page-down", _) => Some(M::Schema(TreeMsg::HalfPageDown)),
+        ("tree-half-page-up", _) => Some(M::Schema(TreeMsg::HalfPageUp)),
         ("tree-expand", _) => Some(M::Schema(TreeMsg::Expand)),
         ("tree-collapse", _) => Some(M::Schema(TreeMsg::Collapse)),
         ("tree-toggle", _) => Some(M::Schema(TreeMsg::Toggle)),
@@ -189,6 +199,9 @@ pub fn default_message(id: &CommandId, args: &Args) -> Option<Message> {
             "last-col" => GridMotion::LastCol,
             _ => return None,
         }))),
+        ("grid-toggle-visual", _) => Some(M::Grid(GridMsg::ToggleVisual)),
+        ("grid-yank", _) => Some(M::Grid(GridMsg::YankCell)),
+        ("grid-yank-row", _) => Some(M::Grid(GridMsg::YankRow)),
         ("grid-next-tab", _) => Some(M::Grid(GridMsg::NextTab)),
         ("grid-prev-tab", _) => Some(M::Grid(GridMsg::PrevTab)),
         ("grid-select-tab", Some(s)) => Some(M::Grid(GridMsg::SelectTab(s.parse().ok()?))),
@@ -249,12 +262,15 @@ pub fn editor_key(key: Key) -> Option<EditorMsg> {
 
 fn predicate_priority(predicate: ContextPredicate, ctx: Context) -> Option<u8> {
     if ctx.overlay != OverlayKind::None {
-        return matches!(predicate, ContextPredicate::Overlay(k) if k == ctx.overlay).then_some(2);
+        return matches!(predicate, ContextPredicate::Overlay(k) if k == ctx.overlay).then_some(3);
     }
     match predicate {
+        ContextPredicate::FocusVim(f) if ctx.vim.is_some() && f == ctx.focus => Some(2),
         ContextPredicate::Focus(f) if f == ctx.focus => Some(1),
         ContextPredicate::Global => Some(0),
-        ContextPredicate::Overlay(_) | ContextPredicate::Focus(_) => None,
+        ContextPredicate::Overlay(_)
+        | ContextPredicate::FocusVim(_)
+        | ContextPredicate::Focus(_) => None,
     }
 }
 
@@ -281,6 +297,29 @@ fn push(b: &mut Vec<Binding>, ctx: ContextPredicate, specs: &str, cmd: &'static 
                 args: args.clone(),
             });
         }
+    }
+}
+
+fn push_seq(
+    b: &mut Vec<Binding>,
+    ctx: ContextPredicate,
+    seq: &[&str],
+    cmd: &'static str,
+    arg: &str,
+) {
+    let keys: Option<Vec<Key>> = seq.iter().map(|s| Key::parse(s).ok()).collect();
+    if let Some(keys) = keys {
+        let args = if arg.is_empty() {
+            vec![]
+        } else {
+            vec![arg.to_owned()]
+        };
+        b.push(Binding {
+            keys,
+            context: ctx,
+            command: CommandId(cmd),
+            args,
+        });
     }
 }
 
@@ -317,11 +356,13 @@ fn push_defaults(b: &mut Vec<Binding>) {
         (con, "up", "list-move", "-1"),
         (con, "down", "list-move", "1"),
         (con, "enter", "list-activate", ""),
+        (con, "ctrl-f", "pane-search-open", ""),
         (sch, "up", "tree-move", "-1"),
         (sch, "down", "tree-move", "1"),
         (sch, "right enter", "tree-expand", ""),
         (sch, "left", "tree-collapse", ""),
         (sch, "ctrl-r r", "reload-schema", ""),
+        (sch, "ctrl-f", "pane-search-open", ""),
         (grd, "up", "grid-move", "up"),
         (grd, "down", "grid-move", "down"),
         (grd, "left", "grid-move", "left"),
@@ -330,6 +371,7 @@ fn push_defaults(b: &mut Vec<Binding>) {
         (grd, "pagedown", "grid-move", "page-down"),
         (grd, "home", "grid-move", "first-col"),
         (grd, "end", "grid-move", "last-col"),
+        (grd, "ctrl-f", "pane-search-open", ""),
         (grd, "ctrl-tab ctrl-pagedown", "grid-next-tab", ""),
         (grd, "ctrl-shift-tab ctrl-pageup", "grid-prev-tab", ""),
         (grd, "alt-9", "grid-select-last-tab", ""),
@@ -348,9 +390,55 @@ fn push_defaults(b: &mut Vec<Binding>) {
     for &(ctx, specs, cmd, arg) in rows {
         push(b, ctx, specs, cmd, arg);
     }
+    push_vim_pane_defaults(b);
     for idx in 0u8..8 {
         let (spec, arg) = (format!("alt-{}", idx + 1), idx.to_string());
         push(b, grd, &spec, "grid-select-tab", &arg);
         push(b, ed, &spec, "select-tab", &arg);
     }
+}
+
+fn push_vim_pane_defaults(b: &mut Vec<Binding>) {
+    use ContextPredicate::FocusVim as Pv;
+    use Focus as F;
+    let (vcon, vsch, vgrd) = (Pv(F::Connections), Pv(F::Schema), Pv(F::Grid));
+    let rows: &[(ContextPredicate, &str, &'static str, &str)] = &[
+        (vcon, "j", "list-move", "1"),
+        (vcon, "k", "list-move", "-1"),
+        (vcon, "G", "list-last", ""),
+        (vcon, "ctrl-d", "list-half-page-down", ""),
+        (vcon, "ctrl-u", "list-half-page-up", ""),
+        (vcon, "/", "pane-search-open", ""),
+        (vcon, "n", "pane-search-next", ""),
+        (vcon, "N", "pane-search-prev", ""),
+        (vsch, "j", "tree-move", "1"),
+        (vsch, "k", "tree-move", "-1"),
+        (vsch, "G", "tree-last", ""),
+        (vsch, "ctrl-d", "tree-half-page-down", ""),
+        (vsch, "ctrl-u", "tree-half-page-up", ""),
+        (vsch, "/", "pane-search-open", ""),
+        (vsch, "n", "pane-search-next", ""),
+        (vsch, "N", "pane-search-prev", ""),
+        (vgrd, "j", "grid-move", "down"),
+        (vgrd, "k", "grid-move", "up"),
+        (vgrd, "h b", "grid-move", "left"),
+        (vgrd, "l w", "grid-move", "right"),
+        (vgrd, "0", "grid-move", "first-col"),
+        (vgrd, "$", "grid-move", "last-col"),
+        (vgrd, "G", "grid-move", "last-row"),
+        (vgrd, "ctrl-d", "grid-move", "half-page-down"),
+        (vgrd, "ctrl-u", "grid-move", "half-page-up"),
+        (vgrd, "v", "grid-toggle-visual", ""),
+        (vgrd, "y", "grid-yank", ""),
+        (vgrd, "/", "pane-search-open", ""),
+        (vgrd, "n", "pane-search-next", ""),
+        (vgrd, "N", "pane-search-prev", ""),
+    ];
+    for &(ctx, specs, cmd, arg) in rows {
+        push(b, ctx, specs, cmd, arg);
+    }
+    push_seq(b, vcon, &["g", "g"], "list-first", "");
+    push_seq(b, vsch, &["g", "g"], "tree-first", "");
+    push_seq(b, vgrd, &["g", "g"], "grid-move", "first-row");
+    push_seq(b, vgrd, &["y", "y"], "grid-yank-row", "");
 }

@@ -197,6 +197,21 @@ impl StatusLine {
     }
 }
 
+/// Active literal search prompt and match cursor in a non-editor pane.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PaneSearch {
+    /// Pane in which the search was opened.
+    pub focus: Focus,
+    /// Case-insensitive literal search pattern.
+    pub pattern: String,
+    /// `true` while typing into the `/` or `Ctrl+f` prompt; `false` after pressing Enter.
+    pub input_active: bool,
+    /// Matching row indices in the target pane.
+    pub matches: Vec<usize>,
+    /// Index into `matches` of the currently selected match.
+    pub current: usize,
+}
+
 /// Root application state for the TEA loop.
 #[derive(Clone, PartialEq, Debug)]
 pub struct State {
@@ -239,6 +254,8 @@ pub struct State {
     pub vim: VimState,
     /// User-configurable Vim behaviour options.
     pub vim_options: VimOptions,
+    /// Active `/` or `Ctrl+f` search prompt and match list for Connections, Schema, or Grid.
+    pub pane_search: Option<PaneSearch>,
 }
 
 impl State {
@@ -266,6 +283,7 @@ impl State {
             vim_mode: true,
             vim: VimState::new(),
             vim_options: VimOptions::default(),
+            pane_search: None,
         }
     }
 

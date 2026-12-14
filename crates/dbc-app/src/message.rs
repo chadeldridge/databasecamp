@@ -71,6 +71,14 @@ pub enum GridMsg {
     SelectTab(usize),
     /// Jump to the last result tab.
     SelectLastTab,
+    /// Toggle cell-block visual selection anchored at the current cursor.
+    ToggleVisual,
+    /// Yank the active cell's formatted text (charwise).
+    YankCell,
+    /// Yank the active row as tab-separated values with trailing newline (linewise).
+    YankRow,
+    /// Yank the active visual cell block (blockwise) and clear the selection.
+    YankSelection,
 }
 
 /// Geometry and count parameters for a deferred clipboard paste.

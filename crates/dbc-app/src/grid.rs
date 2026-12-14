@@ -9,6 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 pub use crate::message::GridMsg;
+use crate::vim::registers::RegisterKind;
 
 const MIN_COL_WIDTH: u16 = 3;
 const MAX_COL_WIDTH: u16 = 40;
@@ -40,6 +41,8 @@ pub struct ResultTab {
     pub cursor: (usize, usize),
     /// Top-left visible offset as `(row_offset, col_offset)`.
     pub scroll: (usize, usize),
+    /// Anchor `(row, col)` of an active visual cell-block selection, if any.
+    pub visual_anchor: Option<(usize, usize)>,
 }
 
 impl ResultTab {
@@ -133,9 +136,87 @@ impl GridState {
                     widths,
                     cursor: (0, 0),
                     scroll: (0, 0),
+                    visual_anchor: None,
                 }
             })
             .collect();
+    }
+
+    /// Returns the currently active [`ResultTab`], if any.
+    #[must_use]
+    pub fn active_tab(&self) -> Option<&ResultTab> {
+        self.results.get(self.active)
+    }
+
+    /// Returns a mutable reference to the currently active [`ResultTab`], if any.
+    pub fn active_tab_mut(&mut self) -> Option<&mut ResultTab> {
+        self.results.get_mut(self.active)
+    }
+
+    /// Extracts the active cell's formatted text as a charwise yank payload.
+    #[must_use]
+    pub fn yank_cell(&self) -> Option<(String, RegisterKind)> {
+        let tab = self.active_tab()?;
+        let val = tab.result.rows.get(tab.cursor.0)?.get(tab.cursor.1)?;
+        Some((raw_cell(val).into_owned(), RegisterKind::Charwise))
+    }
+
+    /// Extracts the active row as tab-separated values with a trailing newline (linewise).
+    #[must_use]
+    pub fn yank_row(&self) -> Option<(String, RegisterKind)> {
+        let tab = self.active_tab()?;
+        let row = tab.result.rows.get(tab.cursor.0)?;
+        let mut line = row.iter().map(raw_cell).collect::<Vec<_>>().join("\t");
+        line.push('\n');
+        Some((line, RegisterKind::Linewise))
+    }
+
+    /// Extracts the active visual cell block (blockwise) and clears `visual_anchor`.
+    pub fn yank_selection(&mut self) -> Option<(String, RegisterKind)> {
+        let tab = self.active_tab_mut()?;
+        let anchor = tab.visual_anchor.take()?;
+        let (r0, r1) = (anchor.0.min(tab.cursor.0), anchor.0.max(tab.cursor.0));
+        let (c0, c1) = (anchor.1.min(tab.cursor.1), anchor.1.max(tab.cursor.1));
+        let rows: Vec<String> = (r0..=r1)
+            .filter_map(|r| tab.result.rows.get(r))
+            .map(|row| {
+                (c0..=c1)
+                    .filter_map(|c| row.get(c).map(raw_cell))
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            })
+            .collect();
+        (!rows.is_empty()).then(|| (rows.join("\n"), RegisterKind::Blockwise))
+    }
+
+    /// Returns row indices in the active tab containing `pattern_lower` (case-insensitive).
+    #[must_use]
+    pub fn matching_rows(&self, pattern_lower: &str) -> Vec<usize> {
+        if pattern_lower.is_empty() {
+            return Vec::new();
+        }
+        let Some(tab) = self.active_tab() else {
+            return Vec::new();
+        };
+        tab.result
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, row)| {
+                row.iter()
+                    .any(|v| raw_cell(v).to_lowercase().contains(pattern_lower))
+                    .then_some(idx)
+            })
+            .collect()
+    }
+
+    /// Moves the active tab's cursor row to `row` (clamped) and updates scroll visibility.
+    pub fn jump_to_row(&mut self, row: usize) {
+        if let Some(tab) = self.active_tab_mut() {
+            let max_r = tab.result.rows.len().saturating_sub(1);
+            tab.cursor.0 = row.min(max_r);
+            tab.ensure_visible(20, 80);
+        }
     }
 
     /// Applies a grid navigation or tab-switching message.
@@ -153,6 +234,15 @@ impl GridState {
             }
             GridMsg::SelectTab(i) if len > 0 => self.active = i.min(len - 1),
             GridMsg::SelectLastTab if len > 0 => self.active = len - 1,
+            GridMsg::ToggleVisual => {
+                if let Some(t) = self.results.get_mut(self.active) {
+                    t.visual_anchor = if t.visual_anchor.is_some() {
+                        None
+                    } else {
+                        Some(t.cursor)
+                    };
+                }
+            }
             _ => {}
         }
     }

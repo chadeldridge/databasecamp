@@ -359,7 +359,7 @@ fn record_key(vim: &mut VimState, key: Key) {
     }
 }
 
-const fn is_global_chord(key: Key) -> bool {
+pub(crate) const fn is_global_chord(key: Key) -> bool {
     key.mods.alt
         || key.mods.super_
         || matches!(key.code, KeyCode::F(_))

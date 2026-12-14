@@ -33,6 +33,7 @@ fn tab(result: StatementResult) -> ResultTab {
         widths,
         cursor: (0, 0),
         scroll: (0, 0),
+        visual_anchor: None,
     }
 }
 
