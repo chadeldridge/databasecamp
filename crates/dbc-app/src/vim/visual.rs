@@ -178,6 +178,7 @@ fn apply_block_op(op: Operator, buf: &Buffer, sp: BlockSpan, reg: char) -> (Vec<
         text,
         kind: RegisterKind::Blockwise,
         register: reg,
+        is_yank: op == Operator::Yank,
     };
     if op == Operator::Yank {
         let first = buf.line_text(sp.min_line);

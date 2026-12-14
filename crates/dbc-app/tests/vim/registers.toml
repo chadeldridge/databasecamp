@@ -1,0 +1,41 @@
+[[case]]
+name = "named register yank and put before cursor"
+before = "‸foo bar baz"
+keys = "\"ayww\"aP"
+after = "foo foo‸ bar baz"
+register = { name = "a", text = "foo ", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "uppercase named register appends text"
+before = "‸foo bar baz"
+keys = "\"ayww\"Ayw"
+after = "foo ‸bar baz"
+register = { name = "a", text = "foo bar ", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "put from empty named register is a no-op"
+before = "‸abc"
+keys = "\"ap"
+after = "‸abc"
+nvim = "0.11"
+[[case]]
+name = "named register linewise yank with count"
+before = "‸one\ntwo\nthree\nfour"
+keys = "\"a3yy"
+after = "‸one\ntwo\nthree\nfour"
+register = { name = "a", text = "one\ntwo\nthree\n", kind = "linewise" }
+nvim = "0.11"
+[[case]]
+name = "named register delete and visual yank"
+before = "‸one two\nthree four"
+keys = "\"adwjve\"by0\"aP"
+after = "two\none‸ three four"
+register = { name = "b", text = "three", kind = "charwise" }
+nvim = "0.11"
+[[case]]
+name = "uppercase named register appends linewise"
+before = "‸one\ntwo"
+keys = "\"ayyj\"Ayy"
+after = "one\n‸two"
+register = { name = "a", text = "one\ntwo\n", kind = "linewise" }
+nvim = "0.11"

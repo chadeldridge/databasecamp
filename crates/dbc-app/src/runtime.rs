@@ -1,5 +1,9 @@
 //! Async effect runtime executing [`Effect`]s against DataPack [`Session`]s.
 
+pub mod clipboard;
+
+pub use clipboard::{Clipboard, ClipboardError, MemoryClipboard, SystemClipboard};
+
 use std::fmt;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -30,6 +34,7 @@ pub struct Runtime {
     session: Arc<AsyncMutex<Option<Session>>>,
     canceller: Arc<StdMutex<Option<Arc<dyn Canceller>>>>,
     dialect: Arc<StdMutex<Option<Arc<dyn Dialect>>>>,
+    clipboard: Arc<StdMutex<Box<dyn Clipboard>>>,
 }
 
 impl fmt::Debug for Runtime {
@@ -56,7 +61,15 @@ impl Runtime {
             session: Arc::new(AsyncMutex::new(None)),
             canceller: Arc::new(StdMutex::new(None)),
             dialect: Arc::new(StdMutex::new(None)),
+            clipboard: Arc::new(StdMutex::new(Box::new(SystemClipboard::new()))),
         }
+    }
+
+    /// Replaces the clipboard backend used to execute clipboard effects (for tests).
+    #[must_use]
+    pub fn with_clipboard(mut self, clipboard: Box<dyn Clipboard>) -> Self {
+        self.clipboard = Arc::new(StdMutex::new(clipboard));
+        self
     }
 
     /// Returns the SQL dialect of the active session, if connected.
@@ -90,6 +103,28 @@ impl Runtime {
             Effect::LoadSchema => self.load_schema(&tx).await,
             Effect::Tick => self.tick(&tx).await,
             Effect::Quit => self.close_session("quit").await,
+            Effect::ClipboardSet(text) => {
+                let res = self
+                    .clipboard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .set(&text);
+                if res.is_err() {
+                    let _ = tx.send(Message::ClipboardFailed { paste: None });
+                }
+            }
+            Effect::ClipboardGet { paste } => {
+                let msg = match self
+                    .clipboard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get()
+                {
+                    Ok(text) => Message::ClipboardText { text, paste },
+                    Err(_) => Message::ClipboardFailed { paste: Some(paste) },
+                };
+                let _ = tx.send(msg);
+            }
         }
     }
 

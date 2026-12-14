@@ -5,6 +5,8 @@ use std::time::Duration;
 use datagear::{AccessMode, ExecOpts};
 use datapack::config::ConnectionProfile;
 
+use crate::message::PasteSpec;
+
 /// Impure operations requested by the pure state machine.
 #[derive(Clone, PartialEq, Debug)]
 #[allow(clippy::large_enum_variant)]
@@ -38,4 +40,11 @@ pub enum Effect {
     Tick,
     /// Terminate the front-end event loop.
     Quit,
+    /// Write text to the system clipboard.
+    ClipboardSet(String),
+    /// Read text from the system clipboard for a pending paste operation.
+    ClipboardGet {
+        /// Paste parameters forwarded back on [`Message::ClipboardText`](crate::Message::ClipboardText).
+        paste: PasteSpec,
+    },
 }

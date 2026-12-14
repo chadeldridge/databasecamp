@@ -73,6 +73,17 @@ pub enum GridMsg {
     SelectLastTab,
 }
 
+/// Geometry and count parameters for a deferred clipboard paste.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PasteSpec {
+    /// `true` for `P` (put before cursor), `false` for `p` (put after cursor).
+    pub before: bool,
+    /// Repeat count for the paste (minimum 1).
+    pub count: usize,
+    /// Requested paste geometry.
+    pub kind: RegisterKind,
+}
+
 /// Input events, user intents, and async runtime results for the TEA loop.
 #[derive(Clone, Debug)]
 pub enum Message {
@@ -156,6 +167,22 @@ pub enum Message {
         kind: RegisterKind,
         /// Target register name (`"` for unnamed, `a`–`z`/`A`–`Z`, `+`).
         register: char,
+        /// `true` for explicit yanks (`y`/`yy`/Visual `y`), `false` for deletes and changes.
+        is_yank: bool,
+    },
+    /// Request reading the system clipboard to perform a paste.
+    PasteClipboard(PasteSpec),
+    /// Runtime reply carrying plain text read from the system clipboard.
+    ClipboardText {
+        /// Text read from the system clipboard.
+        text: String,
+        /// Paste parameters from the initiating [`Effect::ClipboardGet`](crate::Effect::ClipboardGet).
+        paste: PasteSpec,
+    },
+    /// Runtime notice that reading or writing the system clipboard failed.
+    ClipboardFailed {
+        /// Present when the failure occurred during a paste and should fall back to `"`.
+        paste: Option<PasteSpec>,
     },
     /// Replay a recorded sequence of Vim keys as a single undo group (used by `.`).
     ReplayVimKeys(Vec<Key>),

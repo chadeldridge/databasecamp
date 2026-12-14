@@ -20,7 +20,7 @@ pub use textobj::TextObject;
 
 use crate::editor::{Buffer, Edit, EditorMsg};
 use crate::input::{Key, KeyCode};
-use crate::message::Message;
+use crate::message::{Message, PasteSpec};
 
 pub(crate) const TAB_SPACES: &str = "    ";
 
@@ -66,6 +66,7 @@ enum PendingPrefix {
     Find(FindKind),
     Replace,
     TextObj(bool),
+    Register,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,6 +97,7 @@ pub struct VimState {
     count: Option<usize>,
     prefix: PendingPrefix,
     pending_op: Option<PendingOp>,
+    register: Option<char>,
     last_find: Option<(FindKind, char)>,
     registers: Registers,
     last_search: Option<SearchState>,
@@ -124,6 +126,7 @@ impl VimState {
             count: None,
             prefix: PendingPrefix::None,
             pending_op: None,
+            register: None,
             last_find: None,
             registers: Registers::new(),
             last_search: None,
@@ -159,6 +162,7 @@ impl VimState {
         matches!(self.mode, VimMode::Normal)
             && matches!(self.prefix, PendingPrefix::None)
             && self.pending_op.is_none()
+            && self.register.is_none()
             && self.search_input.is_none()
     }
 
@@ -258,6 +262,7 @@ impl VimState {
         self.count = None;
         self.prefix = PendingPrefix::None;
         self.pending_op = None;
+        self.register = None;
         self.recording = None;
         if let Some(input) = self.search_input.take() {
             self.mode = VimMode::Normal;
@@ -283,8 +288,20 @@ impl VimState {
         self.count = None;
         self.prefix = PendingPrefix::None;
         self.pending_op = None;
+        self.register = None;
         self.search_input = None;
     }
+}
+
+/// Generates editor messages to paste `reg` into `buf` (used by clipboard paste replies).
+#[must_use]
+pub fn apply_put_register(
+    buf: &Buffer,
+    reg: &Register,
+    before: bool,
+    count: usize,
+) -> Vec<Message> {
+    operator::apply_put(buf, reg, count, before)
 }
 
 /// Processes a single normalized `key` against the read-only `buf`, updating `vim` and
@@ -419,6 +436,10 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key, opts: VimOptions) -
             vim.prefix = PendingPrefix::TextObj(key.code == KeyCode::Char('a'));
             return Vec::new();
         }
+        KeyCode::Char('"') => {
+            vim.prefix = PendingPrefix::Register;
+            return Vec::new();
+        }
         KeyCode::Esc => {
             return if matches!(vim.mode, VimMode::Visual(_)) {
                 exit_visual(vim, buf)
@@ -465,7 +486,7 @@ fn handle_normal(vim: &mut VimState, buf: &Buffer, key: Key, opts: VimOptions) -
             } else if vim.pending_op.is_some() {
                 cancel_op(vim)
             } else {
-                handle_normal_mode_entry(vim, buf, code)
+                handle_normal_mode_entry(vim, buf, code, opts)
             }
         }
     }
@@ -512,6 +533,13 @@ fn handle_pending_prefix(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec
                 abort_pending(vim)
             }
         }
+        PendingPrefix::Register => match code {
+            KeyCode::Char(ch @ ('a'..='z' | 'A'..='Z' | '+' | '"')) => {
+                vim.register = Some(ch);
+                Vec::new()
+            }
+            _ => abort_pending(vim),
+        },
         PendingPrefix::None => Vec::new(),
     }
 }
@@ -595,6 +623,7 @@ fn abort_pending(vim: &mut VimState) -> Vec<Message> {
     if matches!(vim.mode, VimMode::Visual(_)) {
         vim.count = None;
         vim.prefix = PendingPrefix::None;
+        vim.register = None;
         Vec::new()
     } else {
         cancel_op(vim)
@@ -604,6 +633,7 @@ fn abort_pending(vim: &mut VimState) -> Vec<Message> {
 fn finish_motion(vim: &mut VimState, buf: &Buffer, m: Motion) -> Vec<Message> {
     let mc = vim.count.take();
     if let VimMode::Visual(kind) = vim.mode {
+        vim.register = None;
         let goal = if kind == VisualKind::Block && vim.visual_dollar {
             Some(usize::MAX)
         } else {
@@ -623,6 +653,7 @@ fn finish_motion(vim: &mut VimState, buf: &Buffer, m: Motion) -> Vec<Message> {
         return visual_move(vim, buf, kind, t);
     }
     let Some(p) = vim.pending_op else {
+        vim.register = None;
         return apply_motion(buf, m, mc.unwrap_or(0));
     };
     let count = combine_opt_counts(p.op_count, mc);
@@ -647,6 +678,7 @@ fn finish_find(
         return visual_move(vim, buf, kind, t);
     }
     let Some(p) = vim.pending_op else {
+        vim.register = None;
         return apply_find_motion(buf, k, ch, mc.unwrap_or(0), skip);
     };
     let count = combine_opt_counts(p.op_count, mc);
@@ -663,8 +695,9 @@ fn finish_op(
     buf: &Buffer,
 ) -> Vec<Message> {
     let Some(r) = r else { return cancel_op(vim) };
+    let reg = vim.register.take().unwrap_or('"');
     vim.clear_pending();
-    let (msgs, enter_insert) = operator::apply_op(op, &r, buf, '"');
+    let (msgs, enter_insert) = operator::apply_op(op, &r, buf, reg);
     if let Some(ref mut rec) = vim.recording {
         rec.count = count;
     }
@@ -926,11 +959,18 @@ fn restore_cursor(buf: &Buffer, saved: usize) -> Vec<Message> {
         .collect()
 }
 
-fn handle_normal_mode_entry(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> Vec<Message> {
+fn handle_normal_mode_entry(
+    vim: &mut VimState,
+    buf: &Buffer,
+    code: KeyCode,
+    opts: VimOptions,
+) -> Vec<Message> {
     if code == KeyCode::Char('r') {
+        vim.register = None;
         vim.prefix = PendingPrefix::Replace;
         return Vec::new();
     }
+    let reg = vim.register.take().unwrap_or('"');
     let raw_count = vim.count.take();
     let count = raw_count.unwrap_or(0);
     let cur = buf.cursor();
@@ -941,7 +981,7 @@ fn handle_normal_mode_entry(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> 
     match code {
         KeyCode::Char('x' | 'X') => commit_if_non_empty(
             vim,
-            operator::apply_x(buf, count, code == KeyCode::Char('x'), '"'),
+            operator::apply_x(buf, count, code == KeyCode::Char('x'), reg),
         ),
         KeyCode::Char('~') => {
             let msgs = operator::apply_tilde(buf, count);
@@ -952,9 +992,19 @@ fn handle_normal_mode_entry(vim: &mut VimState, buf: &Buffer, code: KeyCode) -> 
         }
         KeyCode::Char('J') => commit_if_non_empty(vim, operator::apply_join(buf, count)),
         KeyCode::Char('p' | 'P') => {
-            let msgs = vim.registers.get('"').map_or_else(Vec::new, |r| {
-                operator::apply_put(buf, r, count, code == KeyCode::Char('P'))
-            });
+            let before = code == KeyCode::Char('P');
+            if reg == '+' || (reg == '"' && opts.use_system_clipboard == ClipboardPolicy::Always) {
+                vim.commit_recording();
+                return vec![Message::PasteClipboard(PasteSpec {
+                    before,
+                    count: count.max(1),
+                    kind: RegisterKind::Charwise,
+                })];
+            }
+            let msgs = vim
+                .registers
+                .get(reg)
+                .map_or_else(Vec::new, |r| operator::apply_put(buf, r, count, before));
             commit_if_non_empty(vim, msgs)
         }
         KeyCode::Char('.') => replay_last_change(vim, raw_count),
@@ -1195,8 +1245,9 @@ fn finish_visual_op(
     kind: VisualKind,
     op: Operator,
 ) -> Vec<Message> {
+    let reg = vim.register.take().unwrap_or('"');
     let sel = take_visual(vim, buf, kind);
-    let (op_msgs, enter_insert) = visual::apply_operator(op, buf, sel, '"');
+    let (op_msgs, enter_insert) = visual::apply_operator(op, buf, sel, reg);
     if enter_insert {
         vim.mode = VimMode::Insert;
     }
