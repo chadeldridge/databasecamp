@@ -1,0 +1,14 @@
+---
+source: crates/dbc-tui/tests/snapshots.rs
+expression: out
+---
+┌ Editor ────────────────────────────────────────┐
+│ Scratch 1                                      │
+│ 1 SELECT id FROM users;                        │
+│ 1 SELECT name FROM users;                      │
+│ 2 SELECT 1;                                    │
+│                                                │
+│                                                │
+│                                                │
+└────────────────────────────────────────────────┘
+ VIEW   NORMAL  prod [prod]

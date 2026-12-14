@@ -1,0 +1,14 @@
+---
+source: crates/dbc-tui/tests/snapshots.rs
+expression: out
+---
+┌ Editor ────────────────────────────────────────┐
+│ Scratch 1                                      │
+│ 1                                              │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+│                                                │
+└────────────────────────────────────────────────┘
+ VIEW  prod [prod]

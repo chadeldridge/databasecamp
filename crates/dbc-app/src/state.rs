@@ -350,7 +350,7 @@ impl State {
         };
         StatusView {
             mode,
-            vim: None,
+            vim: self.vim_label(),
             connection,
             environment,
             running,

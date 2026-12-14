@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{Event, EventStream};
 use datapack::config::{ConfigError, default_profiles_path, load_profiles};
 use datapack::credential::{CredentialKey, KeyringStore, SecretStore, SecretString, StoreError};
@@ -160,7 +161,14 @@ pub fn run(cfg: AppConfig) -> color_eyre::Result<()> {
     terminal.clear()?;
 
     let result = rt.block_on(async {
-        run_with_events(&mut terminal, &mut state, &runtime, EventStream::new()).await
+        run_loop(
+            &mut terminal,
+            &mut state,
+            &runtime,
+            EventStream::new(),
+            terminal::set_cursor_style,
+        )
+        .await
     });
 
     guard.restore();
@@ -178,12 +186,28 @@ pub async fn run_with_events<B, S>(
     terminal: &mut Terminal<B>,
     state: &mut State,
     runtime: &Runtime,
-    mut events: S,
+    events: S,
 ) -> color_eyre::Result<()>
 where
     B: Backend,
     B::Error: std::error::Error + Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
+{
+    run_loop(terminal, state, runtime, events, |_| Ok(())).await
+}
+
+async fn run_loop<B, S, F>(
+    terminal: &mut Terminal<B>,
+    state: &mut State,
+    runtime: &Runtime,
+    mut events: S,
+    mut on_cursor: F,
+) -> color_eyre::Result<()>
+where
+    B: Backend,
+    B::Error: std::error::Error + Send + Sync + 'static,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+    F: FnMut(SetCursorStyle) -> io::Result<()>,
 {
     let (tx, mut rx) = mpsc::unbounded_channel();
     dispatch(state, runtime, &tx, Message::Started);
@@ -191,9 +215,15 @@ where
     let mut tick = tokio::time::interval(TICK_INTERVAL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     tick.tick().await;
+    let mut last_cursor = None;
 
     while !state.quit {
         terminal.draw(|frame| view(state, frame, Instant::now()))?;
+        let desired = terminal::cursor_style(state);
+        if last_cursor != Some(desired) {
+            on_cursor(desired)?;
+            last_cursor = Some(desired);
+        }
 
         tokio::select! {
             maybe_ev = events.next() => {

@@ -1,12 +1,12 @@
 ---
 source: crates/dbc-tui/tests/snapshots.rs
-expression: "render(&s, 100, 30).1"
+expression: snap(&s)
 ---
 ┌ Connections ───────────────┐┌ Editor ────────────────────────────────────────────────────────────┐
 │  dev [dev]                 ││ Scratch 1                                                          │
 │● prod [prod]               ││ 1 SELECT 1;                                                        │
 │                            ││ 2 SELECT * FROM users WHERE active = true;                         │
-│                            ││ 3 SELECT 3;                                                        │
+│                            ││ 1 SELECT 3;                                                        │
 │                            ││                                                                    │
 │                            ││                                                                    │
 │                            ││                                                                    │
@@ -31,4 +31,4 @@ expression: "render(&s, 100, 30).1"
 │                            ││                                                                    │
 │                            ││                                                                    │
 └────────────────────────────┘└────────────────────────────────────────────────────────────────────┘
- VIEW  prod [prod]
+ VIEW   NORMAL  prod [prod]
