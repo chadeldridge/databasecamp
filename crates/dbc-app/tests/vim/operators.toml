@@ -128,7 +128,7 @@ nvim = "0.11"
 name = "p linewise into empty buffer"
 before = "‸abc"
 keys = "ddp"
-after = "‸abc"
+after = "\n‸abc"
 nvim = "0.11"
 [[case]]
 name = "u undoes entire insert session"

@@ -159,6 +159,21 @@ impl Drop for TempFile {
     }
 }
 
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(path: PathBuf) -> Self {
+        fs::create_dir_all(&path).expect("create temp xdg dir");
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn nvim_available() -> bool {
     match Command::new("nvim").arg("--version").output() {
         Ok(out) => out.status.success(),
@@ -208,20 +223,30 @@ fn run_case_neovim(file: &Path, case: &Case, idx: usize) {
 
     fs::write(&in_file.0, &text).expect("write nvim input");
 
+    let xdg_dir = TempDir::new(dir.join(format!("dbc-nvim-xdg-{pid}-{idx}")));
+    let state_dir = xdg_dir.0.join("state");
+    let data_dir = xdg_dir.0.join("data");
+    let config_dir = xdg_dir.0.join("config");
+    let cache_dir = xdg_dir.0.join("cache");
+
     let opts = if case.smartcase == Some(false) {
-        "set noswapfile sw=4 et"
+        "set noswapfile sw=4 ts=4 et noai sol nofixeol"
     } else {
-        "set noswapfile sw=4 et ic scs"
+        "set noswapfile sw=4 ts=4 et noai sol nofixeol ic scs"
     };
     let escaped_keys = case.keys.replace('\'', "''");
     let feed = format!(
-        "call feedkeys(nvim_replace_termcodes('{escaped_keys}', v:true, v:false, v:true), 'xt')"
+        "call feedkeys(nvim_replace_termcodes('{escaped_keys}', v:true, v:true, v:true), 'xt')"
     );
     let pos_escaped = pos_file.0.to_string_lossy().replace('\'', "''");
     let write_pos = format!("call writefile([line('.'), col('.')], '{pos_escaped}')");
     let write_out = format!("wq! {}", out_file.0.display());
 
     let output = Command::new("nvim")
+        .env("XDG_STATE_HOME", &state_dir)
+        .env("XDG_DATA_HOME", &data_dir)
+        .env("XDG_CONFIG_HOME", &config_dir)
+        .env("XDG_CACHE_HOME", &cache_dir)
         .args([
             "--clean",
             "--headless",
@@ -250,8 +275,7 @@ fn run_case_neovim(file: &Path, case: &Case, idx: usize) {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let raw_out = fs::read_to_string(&out_file.0).expect("read nvim output");
-    let out_text = raw_out.strip_suffix('\n').unwrap_or(&raw_out);
+    let out_text = fs::read_to_string(&out_file.0).expect("read nvim output");
     let raw_pos = fs::read_to_string(&pos_file.0).expect("read nvim pos");
     let mut lines = raw_pos.lines();
     let out_line: usize = lines
@@ -267,8 +291,8 @@ fn run_case_neovim(file: &Path, case: &Case, idx: usize) {
         .parse()
         .expect("parse nvim col");
 
-    let out_cursor = nvim_line_col_to_char_pos(out_text, out_line, out_col);
-    let mut buf = Buffer::from_text(out_text);
+    let out_cursor = nvim_line_col_to_char_pos(&out_text, out_line, out_col);
+    let mut buf = Buffer::from_text(&out_text);
     buf.set_cursor(out_cursor, None);
     let actual = render_cursor(&buf);
 
