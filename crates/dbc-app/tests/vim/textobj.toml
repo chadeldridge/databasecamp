@@ -98,10 +98,17 @@ register = { name = "\"", text = "outer (inner) tail", kind = "charwise" }
 nvim = "0.11"
 [[case]]
 name = "di and ci paren outside parentheses fail and stay normal"
-before = "foo ‸bar\n(baz)"
+before = "(foo) ‸bar\nbaz"
 keys = "di(ci("
-after = "foo ‸bar\n(baz)"
+after = "(foo) ‸bar\nbaz"
 mode = "normal"
+nvim = "0.11"
+[[case]]
+name = "di paren seeks forward to next pair"
+before = "foo ‸bar\n(baz)"
+keys = "di("
+after = "foo bar\n(‸)"
+register = { name = "\"", text = "baz", kind = "charwise" }
 nvim = "0.11"
 [[case]]
 name = "dip deletes non-blank paragraph"

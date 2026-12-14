@@ -114,7 +114,11 @@ fn select_paren(buf: &Buffer, cur: usize, count: usize, around: bool) -> Option<
     let open = if on_open == count {
         Some(cur)
     } else {
-        find_delim(buf, (0..cur).rev(), (')', '('), count - on_open)
+        find_delim(buf, (0..cur).rev(), (')', '('), count - on_open).or_else(|| {
+            (cur..buf.len_chars())
+                .filter(|&i| buf.char_at(i) == Some('('))
+                .nth(count - 1)
+        })
     }?;
     let close = find_delim(buf, (open + 1)..buf.len_chars(), ('(', ')'), 1)?;
     Some(if around {

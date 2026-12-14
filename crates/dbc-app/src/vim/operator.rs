@@ -215,9 +215,7 @@ pub(crate) fn apply_put(b: &Buffer, reg: &Register, count: usize, before: bool) 
             .chars()
             .position(|c| !matches!(c, ' ' | '\t'))
             .unwrap_or_else(|| first.chars().count().saturating_sub(1));
-        if b.is_empty() {
-            (0, rep, off)
-        } else if before {
+        if before {
             (ls, format!("{rep}\n"), ls + off)
         } else {
             (le, format!("\n{rep}"), le + 1 + off)
@@ -355,7 +353,20 @@ fn apply_case(r: &OpRange, b: &Buffer, upper: bool) -> Vec<Message> {
     } else {
         src.to_lowercase()
     };
-    replace_and_move(b, r.range.clone(), dst, r.range.start)
+    let cursor = if r.kind == RegisterKind::Linewise {
+        let sl = b.char_to_line(r.range.start);
+        let el = b.char_to_line(r.range.end.saturating_sub(1));
+        if sl == el {
+            b.line_to_char(sl) + first_non_blank_in_str(&b.line_text(sl))
+        } else if b.char_to_line(b.cursor()) == sl {
+            b.cursor()
+        } else {
+            b.line_to_char(sl)
+        }
+    } else {
+        r.range.start
+    };
+    replace_and_move(b, r.range.clone(), dst, cursor)
 }
 
 pub(crate) fn replace_and_move(
@@ -388,7 +399,9 @@ fn dedent_line(line: &str) -> &str {
 }
 
 pub(crate) fn toggle_char_case(c: char) -> char {
-    if c.is_lowercase() {
+    if c == 'ß' {
+        'ẞ'
+    } else if c.is_lowercase() {
         single_char(c.to_uppercase()).unwrap_or(c)
     } else if c.is_uppercase() {
         single_char(c.to_lowercase()).unwrap_or(c)
