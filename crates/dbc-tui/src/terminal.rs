@@ -51,17 +51,15 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Installs a `color_eyre` panic hook that restores the terminal before
-/// printing the panic report.
+/// Installs a panic hook that restores the terminal before delegating to the
+/// previously registered panic hook.
 pub fn install_panic_hook() {
     PANIC_HOOK_INSTALLED.call_once(|| {
-        let (panic_hook, eyre_hook) = color_eyre::config::HookBuilder::default().into_hooks();
-        let panic_hook = panic_hook.into_panic_hook();
+        let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic_info| {
             restore_if_active();
-            panic_hook(panic_info);
+            previous(panic_info);
         }));
-        let _ = eyre_hook.install();
     });
 }
 
@@ -152,5 +150,32 @@ mod tests {
         press(&mut s, KeyCode::Esc);
         s.set_vim_mode(false);
         assert_eq!(cursor_style(&s), Cs::DefaultUserShape);
+    }
+
+    #[test]
+    fn install_panic_hook_preserves_previous_hook_after_color_eyre_install() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const PROBE: &str = "dbc-tui-panic-hook-probe";
+
+        let _ = color_eyre::install();
+        let previous = std::panic::take_hook();
+        let delegated = Arc::new(AtomicBool::new(false));
+        let delegated_clone = Arc::clone(&delegated);
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload().downcast_ref::<&str>() == Some(&PROBE) {
+                delegated_clone.store(true, Ordering::SeqCst);
+            } else {
+                previous(info);
+            }
+        }));
+
+        super::install_panic_hook();
+        super::install_panic_hook();
+
+        let res = std::panic::catch_unwind(|| std::panic::panic_any(PROBE));
+        assert!(res.is_err());
+        assert!(delegated.load(Ordering::SeqCst));
     }
 }
