@@ -204,6 +204,20 @@ pub enum Message {
         /// Whether an existing file may be overwritten (`:export!`).
         overwrite: bool,
     },
+    /// Runtime result: CSV export finished successfully.
+    ExportDone {
+        /// Destination file path written.
+        path: PathBuf,
+        /// Number of data rows exported.
+        rows: usize,
+    },
+    /// Runtime result: CSV export failed.
+    ExportFailed {
+        /// Destination file path that failed.
+        path: PathBuf,
+        /// Human-readable error message.
+        error: String,
+    },
     /// Save the active editor script, optionally to a new path.
     SaveScript(Option<String>),
     /// Open a SQL file into a new editor tab.

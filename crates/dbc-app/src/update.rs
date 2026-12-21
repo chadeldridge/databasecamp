@@ -110,7 +110,10 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::FileError { .. }
         | Message::SaveScript(_)
         | Message::Help(_) => handle_file_or_stub_msg(state, msg),
-        Message::ExportCsv { .. } | Message::Set(_) => Vec::new(),
+        Message::ExportCsv { .. } | Message::ExportDone { .. } | Message::ExportFailed { .. } => {
+            handle_export_msg(state, msg)
+        }
+        Message::Set(_) => Vec::new(),
         Message::PaneSearchOpen | Message::PaneSearchNext | Message::PaneSearchPrev => {
             handle_pane_search_msg(state, &msg)
         }
@@ -148,6 +151,35 @@ fn handle_file_or_stub_msg(state: &mut State, msg: Message) -> Vec<Effect> {
         }
         Message::Help(_) => {
             state.status.set_info("help is not available yet");
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn handle_export_msg(state: &mut State, msg: Message) -> Vec<Effect> {
+    match msg {
+        Message::ExportCsv { path, overwrite } => {
+            if let Some(tab) = state.grid.active_tab() {
+                vec![Effect::WriteExport {
+                    path,
+                    contents: crate::export::to_csv(&tab.result),
+                    overwrite,
+                }]
+            } else {
+                state.status.set_error("nothing to export");
+                Vec::new()
+            }
+        }
+        Message::ExportDone { path, rows } => {
+            let unit = if rows == 1 { "row" } else { "rows" };
+            state
+                .status
+                .set_info(format!("exported {rows} {unit} to {}", path.display()));
+            Vec::new()
+        }
+        Message::ExportFailed { error, .. } => {
+            state.status.set_error(error);
             Vec::new()
         }
         _ => Vec::new(),

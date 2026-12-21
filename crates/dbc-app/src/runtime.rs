@@ -126,6 +126,11 @@ impl Runtime {
                 let _ = tx.send(msg);
             }
             Effect::OpenFile(path) => self.open_file(path, &tx).await,
+            Effect::WriteExport {
+                path,
+                contents,
+                overwrite,
+            } => self.write_export(path, contents, overwrite, &tx).await,
         }
     }
 
@@ -281,6 +286,52 @@ impl Runtime {
                 path,
             },
             Err(err) => Message::FileError {
+                error: format!("{}: {err}", path.display()),
+                path,
+            },
+        };
+        let _ = tx.send(msg);
+    }
+
+    async fn write_export(
+        &self,
+        path: std::path::PathBuf,
+        contents: String,
+        overwrite: bool,
+        tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        let write_path = path.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            use std::io::Write as _;
+
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true)
+                .create_new(!overwrite)
+                .create(true)
+                .truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&write_path)?;
+            file.write_all(contents.as_bytes())?;
+            Ok::<usize, std::io::Error>(crate::export::count_csv_rows(&contents))
+        })
+        .await;
+        let msg = match res {
+            Ok(Ok(rows)) => Message::ExportDone { path, rows },
+            Ok(Err(err)) if !overwrite && err.kind() == std::io::ErrorKind::AlreadyExists => {
+                Message::ExportFailed {
+                    path,
+                    error: "file exists; use :export! to overwrite".to_owned(),
+                }
+            }
+            Ok(Err(err)) => Message::ExportFailed {
+                error: format!("{}: {err}", path.display()),
+                path,
+            },
+            Err(err) => Message::ExportFailed {
                 error: format!("{}: {err}", path.display()),
                 path,
             },
