@@ -20,6 +20,7 @@ use crate::message::{Message, ModeChangeReason};
 use crate::state::ConnInfo;
 
 const NOT_CONNECTED: &str = "not connected";
+const MAX_PATH_COMPLETIONS: usize = 200;
 
 /// Executes [`Effect`]s asynchronously on a Tokio runtime and reports results as [`Message`]s.
 ///
@@ -131,6 +132,7 @@ impl Runtime {
                 contents,
                 overwrite,
             } => self.write_export(path, contents, overwrite, &tx).await,
+            Effect::CompletePath { prefix } => complete_path(prefix, &tx).await,
         }
     }
 
@@ -338,6 +340,58 @@ impl Runtime {
         };
         let _ = tx.send(msg);
     }
+}
+
+async fn complete_path(prefix: String, tx: &mpsc::UnboundedSender<Message>) {
+    let lookup = prefix.clone();
+    let entries = tokio::task::spawn_blocking(move || list_path_completions(&lookup))
+        .await
+        .unwrap_or_default();
+    let _ = tx.send(Message::PathCompletions { prefix, entries });
+}
+
+fn list_path_completions(prefix: &str) -> Vec<String> {
+    let expanded = expand_tilde(prefix);
+    let (search_dir, out_dir, file_prefix) = split_path_prefix(&expanded);
+    let Ok(read_dir) = std::fs::read_dir(search_dir) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(file_prefix) {
+            continue;
+        }
+        let suffix = if entry.path().is_dir() { "/" } else { "" };
+        entries.push(format!("{out_dir}{name}{suffix}"));
+    }
+    entries.sort();
+    entries.truncate(MAX_PATH_COMPLETIONS);
+    entries
+}
+
+fn expand_tilde(prefix: &str) -> String {
+    let rest = if prefix == "~" {
+        Some("")
+    } else {
+        prefix.strip_prefix("~/")
+    };
+    let Some(rest) = rest else {
+        return prefix.to_owned();
+    };
+    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else {
+        return prefix.to_owned();
+    };
+    let home = home.to_string_lossy();
+    let base = home.trim_end_matches('/');
+    format!("{base}/{rest}")
+}
+
+fn split_path_prefix(expanded: &str) -> (&str, &str, &str) {
+    expanded.rfind('/').map_or((".", "", expanded), |idx| {
+        let search_dir = if idx == 0 { "/" } else { &expanded[..idx] };
+        (search_dir, &expanded[..=idx], &expanded[idx + 1..])
+    })
 }
 
 fn read_slot<T: Clone>(slot: &StdMutex<Option<T>>) -> Option<T> {

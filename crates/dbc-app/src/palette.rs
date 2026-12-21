@@ -1,6 +1,7 @@
 //! Command palette state, fuzzy command ranking, and overlay interaction.
 
 pub mod cmdline;
+pub mod complete;
 pub mod fuzzy;
 
 use nucleo::pattern::{CaseMatching, Normalization, Pattern};
@@ -53,6 +54,8 @@ pub struct PaletteState {
     pub error: Option<String>,
     /// Active completion candidates.
     pub completions: Vec<String>,
+    /// Index of the currently cycled candidate after the initial LCP insertion.
+    completion_index: Option<usize>,
 }
 
 impl PaletteState {
@@ -79,6 +82,7 @@ impl PaletteState {
             origin,
             error: None,
             completions: Vec::new(),
+            completion_index: None,
         }
     }
 
@@ -90,7 +94,42 @@ impl PaletteState {
         self.items.clear();
         self.selected = 0;
         self.error = None;
+        self.clear_completions();
+    }
+
+    /// Clears active completion candidates and resets cycling state.
+    pub(crate) fn clear_completions(&mut self) {
         self.completions.clear();
+        self.completion_index = None;
+    }
+
+    /// Stores fresh completion candidates, replaces the active token with their LCP,
+    /// and resets cycling so the next Tab selects candidate `0`.
+    pub(crate) fn start_completions(&mut self, entries: Vec<String>) {
+        let lcp = complete::longest_common_prefix(&entries);
+        self.set_input_replacing_token(&lcp);
+        self.completions = entries;
+        self.completion_index = None;
+    }
+
+    /// Advances to the next stored completion candidate, wrapping around.
+    pub(crate) fn cycle_completion(&mut self) {
+        if self.completions.is_empty() {
+            return;
+        }
+        let next = self
+            .completion_index
+            .map_or(0, |i| (i + 1) % self.completions.len());
+        let chosen = self.completions[next].clone();
+        self.set_input_replacing_token(&chosen);
+        self.completion_index = Some(next);
+    }
+
+    fn set_input_replacing_token(&mut self, replacement: &str) {
+        let updated = complete::replace_last_token(&self.input, replacement);
+        self.cursor = updated.chars().count();
+        self.input = updated;
+        self.error = None;
     }
 
     /// Inserts `ch` at `self.cursor` and advances the cursor.
@@ -99,6 +138,7 @@ impl PaletteState {
         self.input.insert(byte, ch);
         self.cursor += 1;
         self.error = None;
+        self.clear_completions();
     }
 
     /// Deletes the character before `self.cursor`, returning `true` when modified.
@@ -111,6 +151,7 @@ impl PaletteState {
         self.input.replace_range(start..end, "");
         self.cursor -= 1;
         self.error = None;
+        self.clear_completions();
         true
     }
 }
