@@ -2,18 +2,22 @@
 
 use crate::command::{self, Args, CommandError};
 use crate::message::Message;
+pub use crate::palette::ex::ExCommand;
+use crate::palette::ex::{self, ExCtx, ExError, RangeSpec};
 
 /// Parsed `:` command line without the leading `:`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ParsedLine {
-    /// Raw leading range text (for example `1,3`, `%`, or `'<,'>`).
-    pub range: Option<String>,
+    /// Parsed leading range specification (for example `1,3`, `%`, or `'<,'>`).
+    pub range: Option<RangeSpec>,
     /// Command name or alias.
     pub name: String,
     /// `true` when `!` immediately followed the command name.
     pub bang: bool,
     /// Tokenised command arguments.
     pub args: Vec<String>,
+    /// Raw trailing text after the range (used by delimiter-based ex commands).
+    pub raw_rest: String,
 }
 
 /// Error returned when parsing a command line fails.
@@ -32,10 +36,6 @@ pub enum CmdlineError {
     #[error("{0}")]
     Invalid(String),
 }
-
-/// Placeholder for ex line commands (populated in Tasks 8–10).
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum ExCommand {}
 
 /// Dispatch target produced by [`dispatch`].
 #[derive(Clone, Debug)]
@@ -56,7 +56,8 @@ pub fn parse_line(input: &str) -> Result<ParsedLine, CmdlineError> {
     if trimmed.is_empty() {
         return Err(CmdlineError::Empty);
     }
-    let (range, after_range) = split_range(trimmed);
+    let (range, after_range) =
+        ex::parse_range(trimmed).map_err(|err| CmdlineError::Invalid(err.to_string()))?;
     let rest = after_range.trim_start();
     if rest.is_empty() {
         return Ok(ParsedLine {
@@ -64,6 +65,7 @@ pub fn parse_line(input: &str) -> Result<ParsedLine, CmdlineError> {
             name: String::new(),
             bang: false,
             args: Vec::new(),
+            raw_rest: String::new(),
         });
     }
     let (name, bang, after_name) = parse_name(rest)?;
@@ -73,58 +75,56 @@ pub fn parse_line(input: &str) -> Result<ParsedLine, CmdlineError> {
         name,
         bang,
         args,
+        raw_rest: rest.to_owned(),
     })
 }
 
 /// Resolves a parsed command line into an application message or ex command.
 ///
+/// Uses a minimal single-line [`ExCtx`] when falling through to ex commands; callers with an
+/// active buffer should prefer [`dispatch_with_ctx`].
+///
 /// # Errors
 ///
 /// Returns [`CommandError::Unknown`] if the command is not registered,
-/// [`CommandError::Unavailable`] if a range was supplied to an app command,
-/// or argument validation errors from [`command::to_message`].
+/// [`CommandError::Unavailable`] if a range was supplied to an app command or ex resolution
+/// fails, or argument validation errors from [`command::to_message`].
 pub fn dispatch(line: &ParsedLine) -> Result<Dispatch, CommandError> {
-    let Some(spec) = command::lookup(&line.name) else {
-        return Err(CommandError::Unknown(line.name.clone()));
+    let ctx = ExCtx {
+        cursor_line: 0,
+        len_lines: 1,
+        visual: None,
     };
-    if line.range.is_some() {
-        return Err(CommandError::Unavailable(format!(
-            "`{}` takes no range",
-            spec.name
-        )));
-    }
-    let args = Args {
-        bang: line.bang,
-        values: line.args.clone(),
-    };
-    command::to_message(spec.id, &args).map(Dispatch::App)
+    dispatch_with_ctx(line, &ctx).map(|(d, _)| d)
 }
 
-fn split_range(src: &str) -> (Option<String>, &str) {
-    let mut end = 0;
-    let mut chars = src.char_indices().peekable();
-    while let Some(&(idx, ch)) = chars.peek() {
-        match ch {
-            '%' | '.' | '$' | ',' | ';' | '+' | '-' | '0'..='9' => {
-                let _ = chars.next();
-                end = idx + ch.len_utf8();
-            }
-            '\'' => {
-                let _ = chars.next();
-                if let Some(&(m_idx, mark)) = chars.peek() {
-                    let _ = chars.next();
-                    end = m_idx + mark.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            _ => break,
+/// Resolves a parsed command line against `ctx`, returning `(dispatch, range_swapped)`.
+///
+/// # Errors
+///
+/// Returns [`CommandError::Unknown`] if the command is neither a registered app command nor a
+/// known ex command, [`CommandError::Unavailable`] if a range was supplied to an app command or
+/// ex resolution failed, or argument validation errors from [`command::to_message`].
+pub fn dispatch_with_ctx(line: &ParsedLine, ctx: &ExCtx) -> Result<(Dispatch, bool), CommandError> {
+    if let Some(spec) = command::lookup(&line.name) {
+        if line.range.is_some() {
+            return Err(CommandError::Unavailable(format!(
+                "`{}` takes no range",
+                spec.name
+            )));
         }
+        let args = Args {
+            bang: line.bang,
+            values: line.args.clone(),
+        };
+        return command::to_message(spec.id, &args).map(|msg| (Dispatch::App(msg), false));
     }
-    if end == 0 {
-        (None, src)
-    } else {
-        (Some(src[..end].to_owned()), &src[end..])
+    match ex::parse_command(line.range.as_ref(), &line.raw_rest, ctx) {
+        Ok((cmd, swapped)) => Ok((Dispatch::Ex(cmd), swapped)),
+        Err(ExError::Syntax(msg)) if msg.starts_with("unknown command `") => {
+            Err(CommandError::Unknown(line.name.clone()))
+        }
+        Err(err) => Err(CommandError::Unavailable(err.to_string())),
     }
 }
 
