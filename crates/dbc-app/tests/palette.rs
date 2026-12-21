@@ -10,6 +10,7 @@ use dbc_app::input::Key;
 use dbc_app::keymap::Context;
 use dbc_app::palette::cmdline::{CmdlineError, Dispatch, dispatch, parse_line};
 use dbc_app::palette::complete::{Completion, complete};
+use dbc_app::palette::ex::{Addr, RangeSpec};
 use dbc_app::palette::{PaletteForm, PaletteState, fuzzy, rank_commands};
 use dbc_app::{Conn, ConnInfo, Effect, Focus, Message, Overlay, OverlayKind, State, update};
 
@@ -297,7 +298,7 @@ fn open_file_effect_and_result() {
 #[test]
 fn app_command_rejects_range() {
     let p = parse_line("1,3run").unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(p.range.as_deref(), Some("1,3"));
+    assert_eq!(p.range, Some(RangeSpec::Two(Addr::Line(1), Addr::Line(3))));
     assert_eq!(p.name, "run");
     assert!(matches!(
         dispatch(&p),

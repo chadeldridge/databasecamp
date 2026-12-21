@@ -9,6 +9,7 @@ use datapack::session::RunOutcome;
 use crate::editor::{EditorMsg, EditorTabsMsg};
 use crate::grid::GridMotion;
 use crate::input::Key;
+use crate::palette::ex::ExCommand;
 use crate::state::{ConnInfo, Focus, RunChoice};
 use crate::vim::registers::RegisterKind;
 
@@ -261,4 +262,6 @@ pub enum Message {
     RunChoiceConfirm,
     /// Dismiss the run-choice overlay.
     RunChoiceCancel,
+    /// Apply a resolved ex command to the active editor buffer inside one undo group.
+    Ex(ExCommand),
 }

@@ -15,6 +15,7 @@ use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolu
 use crate::message::{GridMsg, Message, ModeChangeReason, PasteSpec};
 use crate::mode::format_idle_duration;
 use crate::palette::complete::{self, Completion};
+use crate::palette::ex::{self, ExCommand, ExCtx};
 use crate::palette::{PaletteForm, PaletteState, cmdline, rank_commands};
 use crate::state::{
     ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice, RunChoiceState,
@@ -129,7 +130,46 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::ClipboardText { text, paste } => handle_clipboard_text(state, text, paste, now),
         Message::ClipboardFailed { paste } => handle_clipboard_failed(state, paste, now),
         Message::ReplayVimKeys(keys) => replay_vim_keys(state, keys, now),
+        Message::Ex(cmd) => handle_ex(state, &cmd),
     }
+}
+
+fn handle_ex(state: &mut State, cmd: &ExCommand) -> Vec<Effect> {
+    let vim_on = state.vim_mode();
+    let editor = state.editor.current_mut();
+    let clip = (!vim_on)
+        .then(|| match cmd {
+            ExCommand::Delete {
+                range,
+                register: None,
+            }
+            | ExCommand::Yank {
+                range,
+                register: None,
+            } if range.start <= range.end && range.end < editor.buffer.line_count() => {
+                Some(ex::lines::linewise_text(&editor.buffer, *range))
+            }
+            _ => None,
+        })
+        .flatten();
+    editor.buffer.begin_undo_group();
+    let vim = vim_on.then_some(&mut state.vim);
+    let result = ex::apply(cmd, &mut editor.buffer, vim);
+    editor.buffer.end_undo_group();
+    match result {
+        Ok(outcome) => {
+            if let Some(text) = clip {
+                editor.clipboard = text;
+            }
+            if let Some(msg) = outcome.message {
+                state.status.set_info(msg);
+            }
+        }
+        Err(err) => {
+            state.status.set_error(err.to_string());
+        }
+    }
+    Vec::new()
 }
 
 fn handle_file_or_stub_msg(state: &mut State, msg: Message) -> Vec<Effect> {
@@ -708,12 +748,31 @@ fn handle_palette_cmdline_enter(state: &mut State, input: &str, now: Instant) ->
             return Vec::new();
         }
     };
-    match cmdline::dispatch(&parsed) {
-        Ok(cmdline::Dispatch::App(msg)) => {
+    let ctx = {
+        let buf = &state.editor.current().buffer;
+        ExCtx {
+            cursor_line: buf.char_to_line(buf.cursor()),
+            len_lines: buf.line_count(),
+            visual: state.vim.last_visual_lines(),
+        }
+    };
+    match cmdline::dispatch_with_ctx(&parsed, &ctx) {
+        Ok((cmdline::Dispatch::App(msg), _)) => {
             state.overlay = Overlay::None;
             update(state, msg, now)
         }
-        Ok(cmdline::Dispatch::Ex(_)) => Vec::new(),
+        Ok((cmdline::Dispatch::Ex(cmd), swapped)) => {
+            state.overlay = Overlay::None;
+            let fx = update(state, Message::Ex(cmd), now);
+            if swapped {
+                let text = match state.status.message.take() {
+                    Some(prev) => format!("backwards range swapped; {}", prev.text),
+                    None => "backwards range swapped".to_owned(),
+                };
+                state.status.set_info(text);
+            }
+            fx
+        }
         Err(err) => {
             if let Overlay::Palette(ref mut p) = state.overlay {
                 p.error = Some(err.to_string());
