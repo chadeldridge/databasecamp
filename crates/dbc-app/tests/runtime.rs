@@ -424,3 +424,45 @@ async fn export_is_private() {
         & 0o777;
     assert_eq!(mode, 0o600);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runtime_lists_dir_with_slashes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir(dir.path().join("a")).expect("create subdir");
+    std::fs::write(dir.path().join("b.sql"), "SELECT 1;").expect("write file");
+    let prefix = format!("{}/", dir.path().display());
+    let expected = vec![format!("{prefix}a/"), format!("{prefix}b.sql")];
+
+    let (rt, _, _) = setup(Duration::from_mins(1), Arc::new(MemoryStore::new()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    rt.spawn(
+        Effect::CompletePath {
+            prefix: prefix.clone(),
+        },
+        tx.clone(),
+    );
+    assert!(matches!(
+        recv_msg(&mut rx).await,
+        Message::PathCompletions { prefix: p, entries } if p == prefix && entries == expected
+    ));
+
+    let many_dir = tempfile::tempdir().expect("many tempdir");
+    for i in 0..210 {
+        std::fs::write(many_dir.path().join(format!("f{i:03}.sql")), "").expect("write f");
+    }
+    let many_prefix = format!("{}/", many_dir.path().display());
+    rt.spawn(
+        Effect::CompletePath {
+            prefix: many_prefix.clone(),
+        },
+        tx,
+    );
+    match recv_msg(&mut rx).await {
+        Message::PathCompletions { prefix: p, entries } => {
+            assert_eq!(p, many_prefix);
+            assert_eq!(entries.len(), 200);
+        }
+        other => panic!("expected PathCompletions, got {other:?}"),
+    }
+}

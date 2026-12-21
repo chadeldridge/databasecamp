@@ -1,14 +1,16 @@
 use std::path::Path;
 use std::time::Instant;
 
-use datagear::AccessMode;
+use datagear::{AccessMode, TlsMode};
+use datapack::config::{ConnectionProfile, CredentialRef};
 use datapack::guard::App;
 use dbc_app::command::{CommandError, CommandId};
 use dbc_app::editor::EditorTabsMsg;
 use dbc_app::input::Key;
 use dbc_app::keymap::Context;
 use dbc_app::palette::cmdline::{CmdlineError, Dispatch, dispatch, parse_line};
-use dbc_app::palette::{PaletteForm, fuzzy, rank_commands};
+use dbc_app::palette::complete::{Completion, complete};
+use dbc_app::palette::{PaletteForm, PaletteState, fuzzy, rank_commands};
 use dbc_app::{Conn, ConnInfo, Effect, Focus, Message, Overlay, OverlayKind, State, update};
 
 fn t0() -> Instant {
@@ -313,4 +315,174 @@ fn save_script_sets_unavailable_status() {
         s.status.message.as_ref().map(|m| m.text.as_str()),
         Some("saving scripts is not available yet")
     );
+}
+
+fn profile_named(name: &str) -> ConnectionProfile {
+    ConnectionProfile {
+        name: name.to_owned(),
+        driver: "postgres".to_owned(),
+        host: Some("localhost".to_owned()),
+        port: None,
+        database: Some("db".to_owned()),
+        user: Some("u".to_owned()),
+        environment: None,
+        default_mode: AccessMode::View,
+        max_mode: AccessMode::Admin,
+        db_guard: true,
+        tls: TlsMode::VerifyFull,
+        credential: CredentialRef::None,
+        mode_credentials: std::collections::BTreeMap::new(),
+        ssh: None,
+    }
+}
+
+fn st_with(names: &[&str]) -> State {
+    State::new(
+        names.iter().map(|n| profile_named(n)).collect(),
+        App::Studio,
+    )
+}
+
+fn connected_with_max(max_mode: AccessMode) -> State {
+    let mut s = State::new(vec![], App::Studio);
+    s.conn = Conn::Connected(ConnInfo {
+        profile: "dev".into(),
+        driver: "postgres".into(),
+        environment: None,
+        mode: AccessMode::View,
+        max_mode,
+    });
+    s
+}
+
+fn palette(s: &State) -> &PaletteState {
+    match &s.overlay {
+        Overlay::Palette(p) => p,
+        other => panic!("expected palette overlay, got {other:?}"),
+    }
+}
+
+#[test]
+fn completes_command_names() {
+    let s = State::new(vec![], App::Studio);
+    assert_eq!(
+        complete("tog", &s),
+        Completion::Candidates(vec!["toggle-vim".into()])
+    );
+    let scout = State::new(vec![], App::Scout);
+    assert_eq!(complete("mod", &scout), Completion::Candidates(vec![]));
+}
+
+#[test]
+fn completes_connections() {
+    let s = st_with(&["prod", "prod-replica", "dev"]);
+    assert_eq!(
+        complete("connect pr", &s),
+        Completion::Candidates(vec!["prod".into(), "prod-replica".into()])
+    );
+}
+
+#[test]
+fn modes_capped_by_ceiling() {
+    assert_eq!(
+        complete("mode ", &connected_with_max(AccessMode::Edit)),
+        Completion::Candidates(vec!["view".into(), "edit".into()])
+    );
+    assert_eq!(
+        complete("mode ", &connected_with_max(AccessMode::Manage)),
+        Completion::Candidates(vec!["view".into(), "manage".into()])
+    );
+    assert_eq!(
+        complete("mode ", &State::new(vec![], App::Studio)),
+        Completion::Candidates(vec![
+            "view".into(),
+            "edit".into(),
+            "manage".into(),
+            "admin".into(),
+        ])
+    );
+}
+
+#[test]
+fn completes_other_arg_kinds() {
+    let s = State::new(vec![], App::Studio);
+    assert_eq!(
+        complete("focus ", &s),
+        Completion::Candidates(vec![
+            "connections".into(),
+            "schema".into(),
+            "editor".into(),
+            "grid".into(),
+        ])
+    );
+    assert_eq!(
+        complete("export ", &s),
+        Completion::Candidates(vec!["csv".into()])
+    );
+    assert_eq!(complete("set vim", &s), Completion::Candidates(vec![]));
+}
+
+#[test]
+fn paths_go_through_effect() {
+    let s = State::new(vec![], App::Studio);
+    assert_eq!(
+        complete("e ~/sq", &s),
+        Completion::NeedsPath {
+            prefix: "~/sq".into()
+        }
+    );
+    assert_eq!(
+        complete("export csv /tmp/o", &s),
+        Completion::NeedsPath {
+            prefix: "/tmp/o".into()
+        }
+    );
+}
+
+#[test]
+fn tab_inserts_common_prefix_then_cycles() {
+    let mut s = st_with(&["prod", "prod-replica", "dev"]);
+    let _ = update(
+        &mut s,
+        Message::OpenPalette {
+            prefill: ":connect pr".into(),
+        },
+        t0(),
+    );
+    let _ = update(&mut s, key("tab"), t0());
+    assert_eq!(palette(&s).input, ":connect prod");
+    assert_eq!(palette(&s).completions, vec!["prod", "prod-replica"]);
+
+    let _ = update(&mut s, key("tab"), t0());
+    assert_eq!(palette(&s).input, ":connect prod");
+
+    let _ = update(&mut s, key("tab"), t0());
+    assert_eq!(palette(&s).input, ":connect prod-replica");
+}
+
+#[test]
+fn tab_on_path_emits_effect_and_applies_reply() {
+    let mut s = open_palette_with(":e /tmp/sq");
+    let fx = update(&mut s, key("tab"), t0());
+    assert_eq!(
+        fx,
+        vec![Effect::CompletePath {
+            prefix: "/tmp/sq".into()
+        }]
+    );
+    let _ = update(
+        &mut s,
+        Message::PathCompletions {
+            prefix: "/tmp/sq".into(),
+            entries: vec!["/tmp/sql-a/".into(), "/tmp/sql-b.sql".into()],
+        },
+        t0(),
+    );
+    assert_eq!(palette(&s).input, ":e /tmp/sql-");
+    assert_eq!(
+        palette(&s).completions,
+        vec!["/tmp/sql-a/", "/tmp/sql-b.sql"]
+    );
+    let _ = update(&mut s, key("tab"), t0());
+    assert_eq!(palette(&s).input, ":e /tmp/sql-a/");
 }

@@ -59,4 +59,9 @@ pub enum Effect {
         /// Whether an existing file may be overwritten (`:export!`).
         overwrite: bool,
     },
+    /// List filesystem entries matching `prefix` for palette path completion.
+    CompletePath {
+        /// Path prefix typed by the user (may begin with `~`).
+        prefix: String,
+    },
 }

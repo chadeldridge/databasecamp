@@ -236,6 +236,13 @@ pub enum Message {
         /// Human-readable error naming the path without file contents.
         error: String,
     },
+    /// Runtime reply carrying sorted filesystem path completion entries.
+    PathCompletions {
+        /// Original prefix requested by [`Effect::CompletePath`](crate::Effect::CompletePath).
+        prefix: String,
+        /// Matching paths (directories suffixed with `/`), capped at 200 entries.
+        entries: Vec<String>,
+    },
     /// Apply one or more `:set` expressions.
     Set(Vec<String>),
     /// Open the help overlay, optionally focused on a topic.

@@ -14,6 +14,7 @@ use crate::input::{Key, KeyCode};
 use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolution};
 use crate::message::{GridMsg, Message, ModeChangeReason, PasteSpec};
 use crate::mode::format_idle_duration;
+use crate::palette::complete::{self, Completion};
 use crate::palette::{PaletteForm, PaletteState, cmdline, rank_commands};
 use crate::state::{
     ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice, RunChoiceState,
@@ -108,6 +109,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::OpenFile(_)
         | Message::FileOpened { .. }
         | Message::FileError { .. }
+        | Message::PathCompletions { .. }
         | Message::SaveScript(_)
         | Message::Help(_) => handle_file_or_stub_msg(state, msg),
         Message::ExportCsv { .. } | Message::ExportDone { .. } | Message::ExportFailed { .. } => {
@@ -143,6 +145,10 @@ fn handle_file_or_stub_msg(state: &mut State, msg: Message) -> Vec<Effect> {
         }
         Message::FileError { error, .. } => {
             state.status.set_error(error);
+            Vec::new()
+        }
+        Message::PathCompletions { prefix, entries } => {
+            handle_path_completions(state, &prefix, entries);
             Vec::new()
         }
         Message::SaveScript(_) => {
@@ -534,6 +540,7 @@ fn handle_palette_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> 
             }
         }
         KeyCode::Backspace => return handle_palette_backspace(state),
+        KeyCode::Tab => return handle_palette_tab(state),
         KeyCode::Enter => return handle_palette_enter(state, now),
         KeyCode::Char(ch) if is_printable && !ch.is_control() => {
             let rerank = if let Overlay::Palette(ref mut p) = state.overlay {
@@ -582,6 +589,48 @@ fn handle_palette_backspace(state: &mut State) -> Vec<Effect> {
         }
     }
     Vec::new()
+}
+
+fn handle_palette_tab(state: &mut State) -> Vec<Effect> {
+    let query = match &state.overlay {
+        Overlay::Palette(p) if p.form == PaletteForm::CommandLine => {
+            if p.completions.is_empty() {
+                Some(p.input.strip_prefix(':').unwrap_or(&p.input).to_owned())
+            } else {
+                None
+            }
+        }
+        _ => return Vec::new(),
+    };
+    let Some(line) = query else {
+        if let Overlay::Palette(ref mut p) = state.overlay {
+            p.cycle_completion();
+        }
+        return Vec::new();
+    };
+    match complete::complete(&line, state) {
+        Completion::NeedsPath { prefix } => vec![Effect::CompletePath { prefix }],
+        Completion::Candidates(entries) => {
+            if !entries.is_empty()
+                && let Overlay::Palette(ref mut p) = state.overlay
+            {
+                p.start_completions(entries);
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn handle_path_completions(state: &mut State, prefix: &str, entries: Vec<String>) {
+    if entries.is_empty() {
+        return;
+    }
+    if let Overlay::Palette(ref mut p) = state.overlay
+        && p.form == PaletteForm::CommandLine
+        && complete::current_token(&p.input) == prefix
+    {
+        p.start_completions(entries);
+    }
 }
 
 fn handle_palette_enter(state: &mut State, now: Instant) -> Vec<Effect> {
