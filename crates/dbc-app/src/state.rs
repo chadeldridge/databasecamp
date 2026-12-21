@@ -13,6 +13,7 @@ use crate::input::Key;
 use crate::keymap::{Args, CommandId, Keymap};
 use crate::mode::{StatusView, confirm_prompt, mode_badge};
 use crate::palette::PaletteState;
+use crate::palette::ex::SubstituteConfirmState;
 pub use crate::schema::SchemaState;
 use crate::vim::{VimOptions, VimState};
 
@@ -42,6 +43,8 @@ pub enum OverlayKind {
     RunChoice,
     /// Command palette and `:` command-line overlay.
     Palette,
+    /// Interactive `:s/.../.../c` confirmation prompt.
+    SubstituteConfirm,
 }
 
 /// Active modal overlay, if any.
@@ -56,6 +59,8 @@ pub enum Overlay {
     RunChoice(RunChoiceState),
     /// Command palette and `:` command-line overlay.
     Palette(PaletteState),
+    /// Interactive `:s/.../.../c` confirmation prompt.
+    SubstituteConfirm(SubstituteConfirmState),
 }
 
 /// State for the access-mode escalation confirmation overlay.
@@ -329,6 +334,7 @@ impl State {
             Overlay::Confirm(_) => OverlayKind::Confirm,
             Overlay::RunChoice(_) => OverlayKind::RunChoice,
             Overlay::Palette(_) => OverlayKind::Palette,
+            Overlay::SubstituteConfirm(_) => OverlayKind::SubstituteConfirm,
         }
     }
 

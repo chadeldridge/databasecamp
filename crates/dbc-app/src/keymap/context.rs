@@ -30,6 +30,7 @@ impl ContextExpr {
                 "confirm" => ctx.overlay == OverlayKind::Confirm,
                 "run_choice" => ctx.overlay == OverlayKind::RunChoice,
                 "palette" => ctx.overlay == OverlayKind::Palette,
+                "substitute_confirm" => ctx.overlay == OverlayKind::SubstituteConfirm,
                 "connected" => ctx.connected,
                 _ => false,
             },

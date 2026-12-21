@@ -1,12 +1,16 @@
 //! Ex range parsing, resolution, and line-oriented editor commands.
 
 pub mod lines;
+pub mod pattern;
 pub mod range;
+pub mod substitute;
 
+pub use pattern::{CaseMode, Pattern, parse_pattern};
 pub use range::{
     Addr, ExCtx, LineRange, RangeSpec, parse_addr, parse_range, resolve, resolve_dest,
     resolve_with_note,
 };
+pub use substitute::{SubstituteCmd, SubstituteConfirmState};
 
 use crate::editor::Buffer;
 use crate::vim::VimState;
@@ -39,6 +43,7 @@ pub enum ExCommand {
         unique: bool,
     },
     NoHighlight,
+    Substitute(SubstituteCmd),
 }
 
 /// Informational outcome returned when an ex command succeeds.
@@ -77,6 +82,20 @@ pub fn parse_command(
     range: Option<&RangeSpec>,
     raw_rest: &str,
     ctx: &ExCtx,
+) -> Result<(ExCommand, bool), ExError> {
+    parse_command_with_opts(range, raw_rest, ctx, true, None)
+}
+
+/// Parses an ex command with editor search options for `:s`.
+///
+/// # Errors
+/// Returns [`ExError`] if the range is invalid, visual marks are missing, or syntax fails.
+pub fn parse_command_with_opts(
+    range: Option<&RangeSpec>,
+    raw_rest: &str,
+    ctx: &ExCtx,
+    smartcase: bool,
+    last_search: Option<&str>,
 ) -> Result<(ExCommand, bool), ExError> {
     let rest = raw_rest.trim_start();
     let cur = ctx.cursor_line.min(ctx.len_lines.saturating_sub(1));
@@ -143,6 +162,11 @@ pub fn parse_command(
                 sw,
             ))
         }
+        "s" | "substitute" => {
+            let (r, sw) = resolve_it(range)?;
+            let sub = substitute::parse_substitute_with_last(rest, r, smartcase, last_search)?;
+            Ok((ExCommand::Substitute(sub), sw))
+        }
         "noh" | "nohlsearch" if range.is_some() => {
             Err(ExError::Syntax("`:noh` takes no range".to_owned()))
         }
@@ -190,6 +214,12 @@ pub fn apply(
             vim.ok_or(ExError::NeedsVim(":noh"))?
                 .clear_search_highlight();
             Ok(ExOutcome { message: None })
+        }
+        ExCommand::Substitute(sub) => {
+            let (count, lines) = substitute::apply_substitute(buf, sub)?;
+            Ok(ExOutcome {
+                message: Some(substitute::format_outcome(sub, count, lines)),
+            })
         }
     }
 }

@@ -69,7 +69,20 @@ pub fn parse_line(input: &str) -> Result<ParsedLine, CmdlineError> {
         });
     }
     let (name, bang, after_name) = parse_name(rest)?;
-    let args = parse_args(after_name)?;
+    let is_delim_ex = rest
+        .strip_prefix("substitute")
+        .or_else(|| rest.strip_prefix('s'))
+        .is_some_and(|after| {
+            after
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_ascii_alphanumeric() && !c.is_ascii_whitespace())
+        });
+    let args = if is_delim_ex {
+        Vec::new()
+    } else {
+        parse_args(after_name)?
+    };
     Ok(ParsedLine {
         range,
         name,
@@ -106,6 +119,20 @@ pub fn dispatch(line: &ParsedLine) -> Result<Dispatch, CommandError> {
 /// known ex command, [`CommandError::Unavailable`] if a range was supplied to an app command or
 /// ex resolution failed, or argument validation errors from [`command::to_message`].
 pub fn dispatch_with_ctx(line: &ParsedLine, ctx: &ExCtx) -> Result<(Dispatch, bool), CommandError> {
+    dispatch_with_opts(line, ctx, true, None)
+}
+
+/// Resolves a parsed command line against `ctx` and search options for `:s`.
+///
+/// # Errors
+///
+/// Returns [`CommandError`] if the command is unknown, takes no range, or fails validation.
+pub fn dispatch_with_opts(
+    line: &ParsedLine,
+    ctx: &ExCtx,
+    smartcase: bool,
+    last_search: Option<&str>,
+) -> Result<(Dispatch, bool), CommandError> {
     if let Some(spec) = command::lookup(&line.name) {
         if line.range.is_some() {
             return Err(CommandError::Unavailable(format!(
@@ -119,7 +146,13 @@ pub fn dispatch_with_ctx(line: &ParsedLine, ctx: &ExCtx) -> Result<(Dispatch, bo
         };
         return command::to_message(spec.id, &args).map(|msg| (Dispatch::App(msg), false));
     }
-    match ex::parse_command(line.range.as_ref(), &line.raw_rest, ctx) {
+    match ex::parse_command_with_opts(
+        line.range.as_ref(),
+        &line.raw_rest,
+        ctx,
+        smartcase,
+        last_search,
+    ) {
         Ok((cmd, swapped)) => Ok((Dispatch::Ex(cmd), swapped)),
         Err(ExError::Syntax(msg)) if msg.starts_with("unknown command `") => {
             Err(CommandError::Unknown(line.name.clone()))
