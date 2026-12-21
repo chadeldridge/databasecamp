@@ -1,5 +1,6 @@
 //! Headless application core shared by all DataBaseCamp front ends.
 
+pub mod command;
 pub mod connections;
 pub mod editor;
 pub mod effect;

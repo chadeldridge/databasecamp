@@ -45,31 +45,11 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
             }
         }
         Message::Focus(pane) => focus_pane(state, pane),
-        Message::Connect(name) => connect_profile(state, &name),
-        Message::Disconnect => match state.conn {
-            Conn::Disconnected => Vec::new(),
-            Conn::Connecting { .. } | Conn::Connected(_) => vec![Effect::Disconnect],
-        },
-        Message::Connected(info) => {
-            state.conn = Conn::Connected(info);
-            state.schema.loading = true;
-            state.status.clear();
-            vec![Effect::LoadSchema]
-        }
-        Message::ConnectFailed(err) => {
-            state.conn = Conn::Disconnected;
-            state.status.set_error(err);
-            Vec::new()
-        }
-        Message::Disconnected => {
-            state.conn = Conn::Disconnected;
-            state.run = RunState::Idle;
-            state.schema.clear();
-            if matches!(state.overlay, Overlay::Confirm(_)) {
-                state.overlay = Overlay::None;
-            }
-            Vec::new()
-        }
+        Message::Connect(_)
+        | Message::Disconnect
+        | Message::Connected(_)
+        | Message::ConnectFailed(_)
+        | Message::Disconnected => handle_conn_lifecycle(state, msg),
         Message::Key(key) => handle_key(state, key, now),
         Message::Tick(tick_now) => {
             let mut effects = flush_expired_pending(state, tick_now);
@@ -113,7 +93,20 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::ConfirmYes
         | Message::ModeChanged { .. }
         | Message::ModeFailed(_) => handle_mode_lifecycle(state, msg),
-        Message::OpenPalette { .. } => Vec::new(),
+        Message::OpenPalette { .. }
+        | Message::ToggleVim
+        | Message::ExportCsv { .. }
+        | Message::SaveScript(_)
+        | Message::OpenFile(_)
+        | Message::Set(_)
+        | Message::Help(_)
+        | Message::PaneSearchOpen
+        | Message::PaneSearchNext
+        | Message::PaneSearchPrev
+        | Message::RunChoicePrev
+        | Message::RunChoiceNext
+        | Message::RunChoiceConfirm
+        | Message::RunChoiceCancel => Vec::new(),
         Message::SetStatus(text) => set_status(state, text),
         Message::Yank { .. } => handle_yank(state, msg),
         Message::PasteClipboard(paste) => vec![Effect::ClipboardGet { paste }],
@@ -572,6 +565,37 @@ fn jump_pane_row(state: &mut State, focus: Focus, row: usize) {
         }
         Focus::Grid => state.grid.jump_to_row(row),
         Focus::Editor => {}
+    }
+}
+
+fn handle_conn_lifecycle(state: &mut State, msg: Message) -> Vec<Effect> {
+    match msg {
+        Message::Connect(name) => connect_profile(state, &name),
+        Message::Disconnect => match state.conn {
+            Conn::Disconnected => Vec::new(),
+            Conn::Connecting { .. } | Conn::Connected(_) => vec![Effect::Disconnect],
+        },
+        Message::Connected(info) => {
+            state.conn = Conn::Connected(info);
+            state.schema.loading = true;
+            state.status.clear();
+            vec![Effect::LoadSchema]
+        }
+        Message::ConnectFailed(err) => {
+            state.conn = Conn::Disconnected;
+            state.status.set_error(err);
+            Vec::new()
+        }
+        Message::Disconnected => {
+            state.conn = Conn::Disconnected;
+            state.run = RunState::Idle;
+            state.schema.clear();
+            if matches!(state.overlay, Overlay::Confirm(_)) {
+                state.overlay = Overlay::None;
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
     }
 }
 
