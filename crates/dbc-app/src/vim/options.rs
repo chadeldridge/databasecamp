@@ -1,7 +1,10 @@
 //! Configuration options for the Vim editing engine.
 
+use serde::{Deserialize, Serialize};
+
 /// Policy governing synchronization between Vim registers and the system clipboard.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ClipboardPolicy {
     /// Sync every yank and delete to the system clipboard, and read it on unnamed put.
     Always,
@@ -13,7 +16,8 @@ pub enum ClipboardPolicy {
 }
 
 /// User-configurable Vim behaviour options.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
 pub struct VimOptions {
     /// System clipboard synchronization policy.
     pub use_system_clipboard: ClipboardPolicy,

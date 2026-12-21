@@ -115,12 +115,13 @@ fn complete_arg(kind: ArgKind, prefix: &str, state: &State) -> Completion {
         ArgKind::Path => Completion::NeedsPath {
             prefix: prefix.to_owned(),
         },
-        ArgKind::SetExpr
-        | ArgKind::None
-        | ArgKind::TabIndex
-        | ArgKind::Rest
-        | ArgKind::Delta
-        | ArgKind::Direction => Completion::Candidates(Vec::new()),
+        ArgKind::SetExpr => Completion::Candidates(filter_static(
+            crate::settings::SETTING_NAMES.iter().copied(),
+            prefix,
+        )),
+        ArgKind::None | ArgKind::TabIndex | ArgKind::Rest | ArgKind::Delta | ArgKind::Direction => {
+            Completion::Candidates(Vec::new())
+        }
     }
 }
 

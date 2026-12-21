@@ -9,9 +9,10 @@ use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{Event, EventStream};
 use datapack::config::{ConfigError, default_profiles_path, load_profiles};
 use datapack::credential::{CredentialKey, KeyringStore, SecretStore, SecretString, StoreError};
-use datapack::guard::{App, DEFAULT_IDLE_REVERT};
+use datapack::guard::App;
 use datapack::registry::GearRegistry;
 use datapack::session::{SessionContext, default_runtime_dir};
+use dbc_app::settings::{Settings, default_settings_path, parse_settings};
 use dbc_app::{Message, Runtime, State, update};
 use futures_util::{Stream, StreamExt};
 use ratatui::Terminal;
@@ -71,7 +72,7 @@ fn build_secret_store() -> Arc<dyn SecretStore> {
     }
 }
 
-fn build_session_context() -> SessionContext {
+fn build_session_context(idle_revert: Duration) -> SessionContext {
     let mut registry = GearRegistry::new();
     registry.register(Arc::new(gear_postgres::PostgresDriver));
     registry.register(Arc::new(gear_mysql::MySqlDriver));
@@ -81,8 +82,35 @@ fn build_session_context() -> SessionContext {
         registry,
         secrets: build_secret_store(),
         vault: None,
-        idle_revert: DEFAULT_IDLE_REVERT,
+        idle_revert,
         runtime_dir,
+    }
+}
+
+fn load_settings_file(path: Option<&std::path::Path>) -> (Settings, Option<String>) {
+    let Some(path) = path else {
+        return (Settings::default(), None);
+    };
+    let label = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("settings.toml");
+    let src = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return (Settings::default(), None),
+        Err(err) => {
+            let msg = format!("{label}: {err}");
+            tracing::warn!(path = %path.display(), error = %msg, "failed to read settings");
+            return (Settings::default(), Some(msg));
+        }
+    };
+    match parse_settings(&src, label) {
+        Ok(settings) => (settings, None),
+        Err(err) => {
+            let msg = err.to_string();
+            tracing::warn!(path = %path.display(), error = %msg, "failed to parse settings");
+            (Settings::default(), Some(msg))
+        }
     }
 }
 
@@ -90,7 +118,7 @@ fn load_initial_state(cfg: AppConfig) -> State {
     let AppConfig {
         app,
         profiles_path,
-        settings_path: _,
+        settings_path,
         keymap_path: _,
         initial_connection,
     } = cfg;
@@ -108,12 +136,23 @@ fn load_initial_state(cfg: AppConfig) -> State {
         },
         None => (Vec::new(), None),
     };
+    let resolved_settings_path = settings_path.or_else(default_settings_path);
+    let (settings, settings_error) = load_settings_file(resolved_settings_path.as_deref());
 
     let mut state = State::new(profiles, app);
+    state.apply_settings(settings);
     state.connections.profiles_path = resolved_path;
     state.initial_connection = initial_connection;
+    let mut errors = Vec::new();
     if let Some(err) = load_error {
-        state.status.set_error(err);
+        errors.push(err);
+    }
+    if let Some(err) = settings_error {
+        state.config_errors.push(err.clone());
+        errors.push(err);
+    }
+    if !errors.is_empty() {
+        state.status.set_error(errors.join("; "));
     }
     state
 }
@@ -145,8 +184,14 @@ pub fn run(cfg: AppConfig) -> color_eyre::Result<()> {
         .build()?;
 
     let app = cfg.app;
+    let resolved_settings_path = cfg.settings_path.clone().or_else(default_settings_path);
     let mut state = load_initial_state(cfg);
-    let runtime = Runtime::new(rt.handle().clone(), build_session_context(), app);
+    let runtime = Runtime::new(
+        rt.handle().clone(),
+        build_session_context(state.idle_revert),
+        app,
+    )
+    .with_settings_path(resolved_settings_path);
 
     terminal::install_panic_hook();
     let mut guard = TerminalGuard::enter()?;
@@ -286,6 +331,56 @@ mod tests {
             state.status.message.as_ref().map(|m| m.level),
             Some(Level::Error)
         );
+    }
+
+    #[test]
+    fn bad_file_starts_with_defaults_and_error() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bad = tmp.path().join("settings.toml");
+        std::fs::write(&bad, "unknown_key = true\n").expect("write bad settings");
+        let cfg = AppConfig {
+            app: App::Studio,
+            profiles_path: Some(tmp.path().join("missing-profiles.toml")),
+            settings_path: Some(bad),
+            keymap_path: None,
+            initial_connection: None,
+        };
+        let state = load_initial_state(cfg);
+        assert_eq!(state.settings, dbc_app::settings::Settings::default());
+        assert_eq!(state.config_errors.len(), 1);
+        assert!(
+            state.config_errors[0].starts_with("settings.toml:1:"),
+            "unexpected error: {}",
+            state.config_errors[0]
+        );
+        let status = state.status.message.as_ref().expect("status error");
+        assert_eq!(status.level, Level::Error);
+        assert!(status.text.contains("settings.toml:1:"));
+    }
+
+    #[test]
+    fn valid_settings_file_loads_and_syncs_state() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "vim_mode = false\nidle_revert_minutes = 30\nmax_rows = 250\n[vim]\nrelative_line_numbers = false\n",
+        )
+        .expect("write settings");
+        let cfg = AppConfig {
+            app: App::Studio,
+            profiles_path: Some(tmp.path().join("missing-profiles.toml")),
+            settings_path: Some(path),
+            keymap_path: None,
+            initial_connection: None,
+        };
+        let state = load_initial_state(cfg);
+        assert!(state.config_errors.is_empty());
+        assert!(state.status.message.is_none());
+        assert!(!state.vim_mode());
+        assert_eq!(state.idle_revert, Duration::from_mins(30));
+        assert_eq!(state.settings.max_rows, 250);
+        assert!(!state.vim_options.relative_line_numbers);
     }
 
     #[test]

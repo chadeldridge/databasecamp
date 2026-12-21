@@ -27,13 +27,13 @@ secrecy.workspace = true
 thiserror.workspace = true
 arboard.workspace = true
 nucleo.workspace = true
+serde.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 async-trait.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-serde.workspace = true
-toml.workspace = true
 tempfile.workspace = true
 
 [lints]
