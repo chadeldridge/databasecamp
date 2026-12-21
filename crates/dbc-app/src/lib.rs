@@ -13,6 +13,7 @@ pub mod mode;
 pub mod palette;
 pub mod runtime;
 pub mod schema;
+pub mod settings;
 pub mod state;
 pub mod theme;
 pub mod update;

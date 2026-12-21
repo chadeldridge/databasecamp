@@ -5,6 +5,8 @@ pub mod clipboard;
 pub use clipboard::{Clipboard, ClipboardError, MemoryClipboard, SystemClipboard};
 
 use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -17,10 +19,12 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use crate::effect::Effect;
 use crate::message::{Message, ModeChangeReason};
+use crate::settings::{Settings, default_settings_path, render_settings};
 use crate::state::ConnInfo;
 
 const NOT_CONNECTED: &str = "not connected";
 const MAX_PATH_COMPLETIONS: usize = 200;
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Executes [`Effect`]s asynchronously on a Tokio runtime and reports results as [`Message`]s.
 ///
@@ -36,6 +40,7 @@ pub struct Runtime {
     canceller: Arc<StdMutex<Option<Arc<dyn Canceller>>>>,
     dialect: Arc<StdMutex<Option<Arc<dyn Dialect>>>>,
     clipboard: Arc<StdMutex<Box<dyn Clipboard>>>,
+    settings_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for Runtime {
@@ -63,7 +68,15 @@ impl Runtime {
             canceller: Arc::new(StdMutex::new(None)),
             dialect: Arc::new(StdMutex::new(None)),
             clipboard: Arc::new(StdMutex::new(Box::new(SystemClipboard::new()))),
+            settings_path: default_settings_path(),
         }
+    }
+
+    /// Overrides the destination path used when executing [`Effect::SaveSettings`].
+    #[must_use]
+    pub fn with_settings_path(mut self, path: Option<PathBuf>) -> Self {
+        self.settings_path = path;
+        self
     }
 
     /// Replaces the clipboard backend used to execute clipboard effects (for tests).
@@ -133,6 +146,7 @@ impl Runtime {
                 overwrite,
             } => self.write_export(path, contents, overwrite, &tx).await,
             Effect::CompletePath { prefix } => complete_path(prefix, &tx).await,
+            Effect::SaveSettings(settings) => self.save_settings(settings).await,
         }
     }
 
@@ -340,6 +354,55 @@ impl Runtime {
         };
         let _ = tx.send(msg);
     }
+
+    async fn save_settings(&self, settings: Settings) {
+        let Some(path) = self.settings_path.clone() else {
+            return;
+        };
+        let res =
+            tokio::task::spawn_blocking(move || write_settings_atomic(&path, &settings)).await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(error = %err, "failed to save settings.toml"),
+            Err(err) => tracing::warn!(error = %err, "settings save task failed"),
+        }
+    }
+}
+
+fn write_settings_atomic(path: &std::path::Path, settings: &Settings) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let contents = render_settings(settings);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("settings.toml");
+    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = opts.open(&tmp)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_res
 }
 
 async fn complete_path(prefix: String, tx: &mpsc::UnboundedSender<Message>) {

@@ -7,6 +7,7 @@ use datagear::{AccessMode, ExecOpts};
 use datapack::config::ConnectionProfile;
 
 use crate::message::PasteSpec;
+use crate::settings::Settings;
 
 /// Impure operations requested by the pure state machine.
 #[derive(Clone, PartialEq, Debug)]
@@ -64,4 +65,6 @@ pub enum Effect {
         /// Path prefix typed by the user (may begin with `~`).
         prefix: String,
     },
+    /// Persist updated settings atomically to `settings.toml`.
+    SaveSettings(Settings),
 }

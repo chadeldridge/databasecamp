@@ -466,3 +466,49 @@ async fn runtime_lists_dir_with_slashes() {
         other => panic!("expected PathCompletions, got {other:?}"),
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn save_settings_writes_atomically_and_private() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("nested").join("settings.toml");
+
+    let (rt, _, _) = setup(Duration::from_mins(1), Arc::new(MemoryStore::new()));
+    let rt = rt.with_settings_path(Some(target.clone()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let settings = dbc_app::settings::Settings {
+        max_rows: 123,
+        idle_revert_minutes: 45,
+        vim_mode: false,
+        ..dbc_app::settings::Settings::default()
+    };
+    rt.spawn(Effect::SaveSettings(settings.clone()), tx);
+
+    tokio::time::timeout(TIMEOUT, async {
+        while !target.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("settings file should be written");
+
+    let raw = std::fs::read_to_string(&target).expect("read settings");
+    let parsed = dbc_app::settings::parse_settings(&raw, "settings.toml").expect("parse saved");
+    assert_eq!(parsed, settings);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    assert!(rx.try_recv().is_err());
+    let leftovers: Vec<_> = std::fs::read_dir(target.parent().expect("parent"))
+        .expect("read dir")
+        .flatten()
+        .collect();
+    assert_eq!(leftovers.len(), 1, "temp file should be renamed away");
+}

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use datagear::AccessMode;
 use datapack::config::ConnectionProfile;
-use datapack::guard::{App, DEFAULT_IDLE_REVERT};
+use datapack::guard::App;
 
 pub use crate::connections::ConnectionsState;
 use crate::editor::{EditorTabs, TabId, TabOrigin};
@@ -15,6 +15,7 @@ use crate::mode::{StatusView, confirm_prompt, mode_badge};
 use crate::palette::PaletteState;
 use crate::palette::ex::SubstituteConfirmState;
 pub use crate::schema::SchemaState;
+use crate::settings::Settings;
 use crate::vim::{VimOptions, VimState};
 
 /// Active workspace pane receiving keyboard focus.
@@ -264,6 +265,10 @@ pub struct State {
     pub vim: VimState,
     /// User-configurable Vim behaviour options.
     pub vim_options: VimOptions,
+    /// Persistent application settings loaded from `settings.toml`.
+    pub settings: Settings,
+    /// Configuration parse or load errors captured at startup.
+    pub config_errors: Vec<String>,
     /// Active `/` or `Ctrl+f` search prompt and match list for Connections, Schema, or Grid.
     pub pane_search: Option<PaneSearch>,
 }
@@ -272,6 +277,7 @@ impl State {
     /// Creates a fresh application state with the given connection profiles and app kind.
     #[must_use]
     pub fn new(profiles: Vec<ConnectionProfile>, app: App) -> Self {
+        let settings = Settings::default();
         Self {
             app,
             focus: Focus::default(),
@@ -285,16 +291,26 @@ impl State {
             status: StatusLine::default(),
             quit: false,
             initial_connection: None,
-            idle_revert: DEFAULT_IDLE_REVERT,
+            idle_revert: Duration::from_mins(u64::from(settings.idle_revert_minutes)),
             keymap: Keymap::defaults(),
             pending_keys: Vec::new(),
             pending_since: None,
             pending_fallback: None,
-            vim_mode: true,
+            vim_mode: settings.vim_mode,
             vim: VimState::new(),
-            vim_options: VimOptions::default(),
+            vim_options: settings.vim,
+            settings,
+            config_errors: Vec::new(),
             pane_search: None,
         }
+    }
+
+    /// Installs `settings` and synchronizes derived state (`vim_mode`, `vim_options`, `idle_revert`).
+    pub fn apply_settings(&mut self, settings: Settings) {
+        self.set_vim_mode(settings.vim_mode);
+        self.vim_options = settings.vim;
+        self.idle_revert = Duration::from_mins(u64::from(settings.idle_revert_minutes));
+        self.settings = settings;
     }
 
     /// Enables or disables modal Vim editing.

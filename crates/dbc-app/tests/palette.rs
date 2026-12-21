@@ -152,9 +152,10 @@ fn enter_runs_selected_through_update() {
     let mut s = open_palette();
     assert!(s.vim_mode());
     type_str(&mut s, "toggle vim");
-    let _ = update(&mut s, key("enter"), t0());
+    let fx = update(&mut s, key("enter"), t0());
     assert!(!s.vim_mode());
     assert!(matches!(s.overlay, Overlay::None));
+    assert!(fx.contains(&Effect::SaveSettings(s.settings.clone())));
 }
 
 #[test]
@@ -420,7 +421,10 @@ fn completes_other_arg_kinds() {
         complete("export ", &s),
         Completion::Candidates(vec!["csv".into()])
     );
-    assert_eq!(complete("set vim", &s), Completion::Candidates(vec![]));
+    assert_eq!(
+        complete("set vim", &s),
+        Completion::Candidates(vec!["vim_mode".into()])
+    );
 }
 
 #[test]

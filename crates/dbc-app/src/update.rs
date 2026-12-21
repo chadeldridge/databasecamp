@@ -1,7 +1,7 @@
 //! Pure TEA state transition function.
 
 use std::ffi::OsStr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use datagear::sql::{StatementSpan, split_spans};
 use datagear::{AccessMode, ExecOpts};
@@ -104,8 +104,9 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
             Vec::new()
         }
         Message::ToggleVim => {
-            state.set_vim_mode(!state.vim_mode());
-            Vec::new()
+            state.settings.vim_mode = !state.settings.vim_mode;
+            state.set_vim_mode(state.settings.vim_mode);
+            vec![Effect::SaveSettings(state.settings.clone())]
         }
         Message::OpenFile(_)
         | Message::FileOpened { .. }
@@ -116,7 +117,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::ExportCsv { .. } | Message::ExportDone { .. } | Message::ExportFailed { .. } => {
             handle_export_msg(state, msg)
         }
-        Message::Set(_) => Vec::new(),
+        Message::Set(args) => handle_set(state, &args),
         Message::PaneSearchOpen | Message::PaneSearchNext | Message::PaneSearchPrev => {
             handle_pane_search_msg(state, &msg)
         }
@@ -206,6 +207,35 @@ fn handle_file_or_stub_msg(state: &mut State, msg: Message) -> Vec<Effect> {
         }
         _ => Vec::new(),
     }
+}
+
+fn handle_set(state: &mut State, args: &[String]) -> Vec<Effect> {
+    let (next, reply) = match crate::settings::apply_set(&state.settings, args) {
+        Ok(res) => res,
+        Err(err) => {
+            state.status.set_error(err.to_string());
+            return Vec::new();
+        }
+    };
+    let old = std::mem::replace(&mut state.settings, next);
+    let changed = state.settings != old;
+    let idle_changed = state.settings.idle_revert_minutes != old.idle_revert_minutes;
+    if state.settings.vim_mode != old.vim_mode {
+        state.set_vim_mode(state.settings.vim_mode);
+    }
+    state.vim_options = state.settings.vim;
+    state.idle_revert = Duration::from_mins(u64::from(state.settings.idle_revert_minutes));
+    if let Some(text) = reply {
+        state.status.set_info(text);
+    }
+    let mut effects = Vec::new();
+    if idle_changed {
+        effects.push(Effect::SetIdleRevert(state.idle_revert));
+    }
+    if changed {
+        effects.push(Effect::SaveSettings(state.settings.clone()));
+    }
+    effects
 }
 
 fn handle_export_msg(state: &mut State, msg: Message) -> Vec<Effect> {
@@ -1166,7 +1196,9 @@ fn dialect_of(conn: &Conn) -> Option<&str> {
 fn start_run(state: &mut State, text: String, now: Instant) -> Vec<Effect> {
     state.run = RunState::Running { started: now };
     state.status.clear();
-    let opts = ExecOpts::default();
+    let opts = ExecOpts {
+        max_rows: state.settings.max_rows,
+    };
     vec![Effect::RunAdhoc { text, opts }]
 }
 
