@@ -208,6 +208,20 @@ pub enum Message {
     SaveScript(Option<String>),
     /// Open a SQL file into a new editor tab.
     OpenFile(PathBuf),
+    /// Runtime result: a SQL file was read successfully.
+    FileOpened {
+        /// Path of the opened file.
+        path: PathBuf,
+        /// UTF-8 contents read from the file.
+        text: String,
+    },
+    /// Runtime result: reading a SQL file failed.
+    FileError {
+        /// Path that failed to open.
+        path: PathBuf,
+        /// Human-readable error naming the path without file contents.
+        error: String,
+    },
     /// Apply one or more `:set` expressions.
     Set(Vec<String>),
     /// Open the help overlay, optionally focused on a topic.
