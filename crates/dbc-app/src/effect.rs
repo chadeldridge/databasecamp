@@ -50,4 +50,13 @@ pub enum Effect {
     },
     /// Read a local SQL file into a new editor tab.
     OpenFile(PathBuf),
+    /// Write CSV export contents to `path`, refusing to overwrite when `overwrite` is `false`.
+    WriteExport {
+        /// Destination file path.
+        path: PathBuf,
+        /// Serialized CSV contents.
+        contents: String,
+        /// Whether an existing file may be overwritten (`:export!`).
+        overwrite: bool,
+    },
 }

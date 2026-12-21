@@ -351,3 +351,76 @@ async fn open_file_reads_contents_and_reports_missing_path() {
             if path == missing && error.contains("missing.sql") && !error.contains("SELECT 42")
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refuses_overwrite_without_bang() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("out.csv");
+    std::fs::write(&target, "keep me\n").expect("seed file");
+
+    let (rt, _, _) = setup(Duration::from_mins(1), Arc::new(MemoryStore::new()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    rt.spawn(
+        Effect::WriteExport {
+            path: target.clone(),
+            contents: "a\n1\n".to_owned(),
+            overwrite: false,
+        },
+        tx.clone(),
+    );
+    assert!(matches!(
+        recv_msg(&mut rx).await,
+        Message::ExportFailed { path, error }
+            if path == target && error == "file exists; use :export! to overwrite"
+    ));
+    assert_eq!(std::fs::read_to_string(&target).expect("read"), "keep me\n");
+
+    rt.spawn(
+        Effect::WriteExport {
+            path: target.clone(),
+            contents: "a\n\"l1\nl2\"\n".to_owned(),
+            overwrite: true,
+        },
+        tx,
+    );
+    assert!(matches!(
+        recv_msg(&mut rx).await,
+        Message::ExportDone { path, rows } if path == target && rows == 1
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("read"),
+        "a\n\"l1\nl2\"\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn export_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("private.csv");
+
+    let (rt, _, _) = setup(Duration::from_mins(1), Arc::new(MemoryStore::new()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    rt.spawn(
+        Effect::WriteExport {
+            path: target.clone(),
+            contents: "id\n1\n".to_owned(),
+            overwrite: false,
+        },
+        tx,
+    );
+    assert!(matches!(
+        recv_msg(&mut rx).await,
+        Message::ExportDone { path, rows } if path == target && rows == 1
+    ));
+    let mode = std::fs::metadata(&target)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+}
