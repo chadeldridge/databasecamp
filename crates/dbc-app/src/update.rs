@@ -204,11 +204,47 @@ fn handle_file_or_stub_msg(state: &mut State, msg: Message) -> Vec<Effect> {
             state.status.set_info("saving scripts is not available yet");
             Vec::new()
         }
-        Message::Help(_) => {
-            state.status.set_info("help is not available yet");
+        Message::Help(topic) => {
+            let (title, body) = help_overlay(topic.as_deref());
+            state.overlay = Overlay::Info { title, body };
             Vec::new()
         }
         _ => Vec::new(),
+    }
+}
+
+fn help_overlay(topic: Option<&str>) -> (String, String) {
+    match topic.map(str::trim) {
+        Some("patterns") => (
+            "Help: patterns".to_owned(),
+            "Ex patterns (:s, :g, :v) match literal text.\n\
+             Specials: ^ (line start), $ (line end), \\ (escape next char).\n\
+             Replacement: & is the whole match, \\& is literal &.\n\
+             Flags: g (all in line), c (confirm), i (ignore case), I (match case).\n\
+             Other regex syntax (.*, \\(, \\{) is matched literally.\n\
+             See docs/palette.md for full details."
+                .to_owned(),
+        ),
+        Some("export") => (
+            "Help: export".to_owned(),
+            "Export runs :export csv <path> (:export! overwrites an existing file).\n\
+             Format: RFC 4180 CSV with header row and \\n endings.\n\
+             NULL is empty unquoted; empty string is \"\"; bytes use \\x lowercase hex.\n\
+             No formula-injection prefixing is applied (data fidelity first).\n\
+             Files are written with mode 0600 on Unix.\n\
+             See docs/palette.md for full details."
+                .to_owned(),
+        ),
+        _ => (
+            "Help".to_owned(),
+            "Command palette: Ctrl+Shift+P (or Ctrl+P) in any mode.\n\
+             Command line: type : in Normal/Visual mode, or start the palette query with :.\n\
+             Topics: :help patterns, :help export.\n\
+             Settings: :set <opt> (see docs/settings.md). Keys: docs/keymap.md.\n\
+             Access modes are application safeguards, not database permissions.\n\
+             Full command reference: docs/palette.md."
+                .to_owned(),
+        ),
     }
 }
 

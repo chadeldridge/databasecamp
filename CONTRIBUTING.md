@@ -48,6 +48,15 @@ cargo xtask gate --list        # list gates (add --json for the CI matrix)
 
 Run `cargo xtask setup` once after cloning. The hooks are thin shims over `cargo xtask hook`, so a commit that passes locally passes the same gates in CI. `integration` requires a running Docker daemon and is skipped by `cargo xtask check`; run it explicitly with `cargo xtask gate integration`.
 
+## Adding a command
+
+Every user-facing command is defined once in `crates/dbc-app/src/command.rs` and shared by the keymap, command palette, and `:` command line:
+
+1. Add a variant to `CommandId` and a matching `CommandSpec` entry in `REGISTRY` (kebab-case unique name, unique aliases, context, args, bang flag, default bindings, and `scout` flag).
+2. Add or reuse the corresponding `Message` variant and handle it in `crates/dbc-app/src/update.rs`, plus its arm in `command::to_message`.
+3. Add the command to `docs/palette.md` (enforced by `docs_list_every_command` in `crates/dbc-app/tests/docs.rs`).
+4. Add tests covering argument validation, `update` behavior, and any access-mode guard expectations.
+
 ## Vim conformance tests
 
 Modal editing behavior is specified by data-driven TOML tables under `crates/dbc-app/tests/vim/*.toml`. Each `[[case]]` entry defines:
