@@ -12,6 +12,7 @@ use datapack::credential::{CredentialKey, KeyringStore, SecretStore, SecretStrin
 use datapack::guard::App;
 use datapack::registry::GearRegistry;
 use datapack::session::{SessionContext, default_runtime_dir};
+use dbc_app::keymap::{Keymap, default_keymap_path, parse_keymap};
 use dbc_app::settings::{Settings, default_settings_path, parse_settings};
 use dbc_app::{Message, Runtime, State, update};
 use futures_util::{Stream, StreamExt};
@@ -36,7 +37,7 @@ pub struct AppConfig {
     pub profiles_path: Option<PathBuf>,
     /// Optional override path to `settings.toml` (reserved for Phase 2d).
     pub settings_path: Option<PathBuf>,
-    /// Optional override path to `keymap.toml` (reserved for Phase 2d).
+    /// Optional override path to `keymap.toml`.
     pub keymap_path: Option<PathBuf>,
     /// Optional profile name to connect automatically on startup.
     pub initial_connection: Option<String>,
@@ -114,12 +115,41 @@ fn load_settings_file(path: Option<&std::path::Path>) -> (Settings, Option<Strin
     }
 }
 
+fn load_keymap_file(path: Option<&std::path::Path>) -> (Keymap, Option<String>) {
+    let Some(path) = path else {
+        return (Keymap::from_registry(), None);
+    };
+    let label = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("keymap.toml");
+    let src = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return (Keymap::from_registry(), None);
+        }
+        Err(err) => {
+            let msg = format!("{label}: {err}");
+            tracing::warn!(path = %path.display(), error = %msg, "failed to read keymap");
+            return (Keymap::from_registry(), Some(msg));
+        }
+    };
+    match parse_keymap(&src, label) {
+        Ok(bindings) => (Keymap::from_registry().with_user(bindings), None),
+        Err(err) => {
+            let msg = err.to_string();
+            tracing::warn!(path = %path.display(), error = %msg, "failed to parse keymap");
+            (Keymap::from_registry(), Some(msg))
+        }
+    }
+}
+
 fn load_initial_state(cfg: AppConfig) -> State {
     let AppConfig {
         app,
         profiles_path,
         settings_path,
-        keymap_path: _,
+        keymap_path,
         initial_connection,
     } = cfg;
     let resolved_path = profiles_path.or_else(default_profiles_path);
@@ -138,9 +168,12 @@ fn load_initial_state(cfg: AppConfig) -> State {
     };
     let resolved_settings_path = settings_path.or_else(default_settings_path);
     let (settings, settings_error) = load_settings_file(resolved_settings_path.as_deref());
+    let resolved_keymap_path = keymap_path.or_else(default_keymap_path);
+    let (keymap, keymap_error) = load_keymap_file(resolved_keymap_path.as_deref());
 
     let mut state = State::new(profiles, app);
     state.apply_settings(settings);
+    state.keymap = keymap;
     state.connections.profiles_path = resolved_path;
     state.initial_connection = initial_connection;
     let mut errors = Vec::new();
@@ -148,6 +181,10 @@ fn load_initial_state(cfg: AppConfig) -> State {
         errors.push(err);
     }
     if let Some(err) = settings_error {
+        state.config_errors.push(err.clone());
+        errors.push(err);
+    }
+    if let Some(err) = keymap_error {
         state.config_errors.push(err.clone());
         errors.push(err);
     }
@@ -381,6 +418,77 @@ mod tests {
         assert_eq!(state.idle_revert, Duration::from_mins(30));
         assert_eq!(state.settings.max_rows, 250);
         assert!(!state.vim_options.relative_line_numbers);
+    }
+
+    #[test]
+    fn bad_keymap_file_starts_with_defaults_and_error() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bad = tmp.path().join("keymap.toml");
+        std::fs::write(
+            &bad,
+            "[[bind]]\nkeys = \"ctrl-p\"\ncommand = \"focus grid\"\n\n[[bind]]\nkeys = \"ctrl-\"\ncommand = \"run\"\n",
+        )
+        .expect("write bad keymap");
+        let cfg = AppConfig {
+            app: App::Studio,
+            profiles_path: Some(tmp.path().join("missing-profiles.toml")),
+            settings_path: Some(tmp.path().join("missing-settings.toml")),
+            keymap_path: Some(bad),
+            initial_connection: None,
+        };
+        let state = load_initial_state(cfg);
+        assert_eq!(state.keymap, Keymap::from_registry());
+        assert_eq!(state.config_errors.len(), 1);
+        assert!(
+            state.config_errors[0].starts_with("keymap.toml:6:"),
+            "unexpected error: {}",
+            state.config_errors[0]
+        );
+        let status = state.status.message.as_ref().expect("status error");
+        assert_eq!(status.level, Level::Error);
+        assert!(status.text.contains("keymap.toml:6:"));
+    }
+
+    #[test]
+    fn valid_keymap_file_loads_user_bindings() {
+        use dbc_app::command::{Args, CommandId};
+        use dbc_app::keymap::{Context, Resolution, parse_keys};
+        use dbc_app::{Focus, OverlayKind};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("keymap.toml");
+        std::fs::write(
+            &path,
+            "[[bind]]\ncontext = \"editor\"\nkeys = \"ctrl-p\"\ncommand = \"focus grid\"\n",
+        )
+        .expect("write keymap");
+        let cfg = AppConfig {
+            app: App::Studio,
+            profiles_path: Some(tmp.path().join("missing-profiles.toml")),
+            settings_path: Some(tmp.path().join("missing-settings.toml")),
+            keymap_path: Some(path),
+            initial_connection: None,
+        };
+        let state = load_initial_state(cfg);
+        assert!(state.config_errors.is_empty());
+        assert!(state.status.message.is_none());
+        let ctx = Context {
+            focus: Focus::Editor,
+            overlay: OverlayKind::None,
+            vim: None,
+            connected: false,
+        };
+        let keys = parse_keys("ctrl-p").expect("valid key");
+        assert_eq!(
+            state.keymap.resolve(&ctx, &keys),
+            Resolution::Command(
+                CommandId::Focus,
+                Args {
+                    bang: false,
+                    values: vec!["grid".to_owned()],
+                }
+            )
+        );
     }
 
     #[test]
