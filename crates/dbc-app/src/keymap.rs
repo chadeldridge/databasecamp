@@ -1,6 +1,7 @@
 //! Context-aware keymap built from the command registry and optional user bindings.
 
 pub mod context;
+pub mod file;
 pub mod keys;
 
 use std::time::Duration;
@@ -11,6 +12,7 @@ use crate::input::{Key, KeyCode};
 use crate::state::{Focus, OverlayKind};
 use crate::vim;
 pub use context::{ContextExpr, parse_context};
+pub use file::{default_keymap_path, parse_keymap};
 pub use keys::{KeymapError, parse_keys};
 
 /// Duration after which an ambiguous key prefix flushes its fallback command.
