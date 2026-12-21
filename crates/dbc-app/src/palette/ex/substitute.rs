@@ -193,7 +193,7 @@ fn push_replacement(out: &mut String, template: &str, matched: &str) {
     }
 }
 
-fn split_delimited(
+pub(crate) fn split_delimited(
     src: &str,
     delim: char,
     is_repl: bool,

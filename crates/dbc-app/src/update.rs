@@ -131,15 +131,18 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::ClipboardText { text, paste } => handle_clipboard_text(state, text, paste, now),
         Message::ClipboardFailed { paste } => handle_clipboard_failed(state, paste, now),
         Message::ReplayVimKeys(keys) => replay_vim_keys(state, keys, now),
-        Message::Ex(cmd) => handle_ex(state, &cmd),
+        Message::Ex(cmd) => handle_ex(state, &cmd, now),
     }
 }
 
-fn handle_ex(state: &mut State, cmd: &ExCommand) -> Vec<Effect> {
-    if let ExCommand::Substitute(sub) = cmd
-        && sub.confirm
-    {
-        return start_substitute_confirm(state, sub.clone());
+fn handle_ex(state: &mut State, cmd: &ExCommand, now: Instant) -> Vec<Effect> {
+    match cmd {
+        ExCommand::Substitute(sub) if sub.confirm => {
+            return start_substitute_confirm(state, sub.clone());
+        }
+        ExCommand::Normal { range, keys } => return handle_normal_ex(state, *range, keys, now),
+        ExCommand::Global(g) => return handle_global_ex(state, g, now),
+        _ => {}
     }
     let vim_on = state.vim_mode();
     let editor = state.editor.current_mut();
@@ -713,6 +716,104 @@ fn advance_after(
     }
 }
 
+fn replay_normal_line(state: &mut State, keys: &[Key], line: usize, now: Instant) -> Vec<Effect> {
+    let cur = state.editor.current().buffer.line_to_char(line);
+    state.editor.current_mut().buffer.set_cursor(cur, None);
+    let _ = state.vim.leave_insert();
+    state.vim.set_replaying(true);
+    let mut effects = Vec::new();
+    for &key in keys {
+        if let VimOutcome::Handled(msgs) = vim::handle(
+            &mut state.vim,
+            &state.editor.current().buffer,
+            key,
+            &state.vim_options,
+        ) {
+            for m in msgs {
+                effects.extend(update(state, m, now));
+            }
+        }
+    }
+    state.vim.set_replaying(false);
+    if !state.vim.is_idle_normal() {
+        leave_vim_insert(state);
+    }
+    effects
+}
+
+fn handle_normal_ex(
+    state: &mut State,
+    range: ex::LineRange,
+    keys: &[Key],
+    now: Instant,
+) -> Vec<Effect> {
+    if !state.vim_mode() {
+        state
+            .status
+            .set_error(ex::ExError::NeedsVim("normal").to_string());
+        return Vec::new();
+    }
+    state.editor.current_mut().buffer.begin_undo_group();
+    let mut effects = Vec::new();
+    for line in range.start..=range.end {
+        if line >= state.editor.current().buffer.line_count() {
+            break;
+        }
+        effects.extend(replay_normal_line(state, keys, line, now));
+    }
+    state.editor.current_mut().buffer.end_undo_group();
+    effects
+}
+
+fn handle_global_ex(state: &mut State, cmd: &ex::GlobalCmd, now: Instant) -> Vec<Effect> {
+    if matches!(*cmd.command, ExCommand::Normal { .. }) && !state.vim_mode() {
+        state
+            .status
+            .set_error(ex::ExError::NeedsVim("normal").to_string());
+        return Vec::new();
+    }
+    let total = state.editor.current().buffer.line_count();
+    let mut marked: Vec<bool> = (0..total)
+        .map(|i| {
+            i >= cmd.range.start
+                && i <= cmd.range.end
+                && (cmd
+                    .pattern
+                    .is_match(&state.editor.current().buffer.line_text(i))
+                    != cmd.invert)
+        })
+        .collect();
+    state.editor.current_mut().buffer.begin_undo_group();
+    let mut effects = Vec::new();
+    while let Some(line) = marked.iter().position(|&m| m) {
+        marked[line] = false;
+        let prev_len = state.editor.current().buffer.line_count();
+        let targeted = ex::global::retarget_to_line(&cmd.command, line);
+        effects.extend(handle_ex(state, &targeted, now));
+        let new_len = state.editor.current().buffer.line_count();
+        if let ExCommand::Move { dest, .. } = targeted
+            && dest != line
+            && dest != line + 1
+            && dest <= marked.len()
+        {
+            let m = marked.remove(line);
+            let at = if dest > line { dest - 1 } else { dest };
+            marked.insert(at.min(marked.len()), m);
+        } else if new_len < prev_len {
+            let end = (line + (prev_len - new_len)).min(marked.len());
+            marked.drain(line..end);
+        } else if new_len > prev_len {
+            let extra = new_len - prev_len;
+            marked.splice(line..line, std::iter::repeat_n(false, extra));
+        }
+    }
+    state.editor.current_mut().buffer.end_undo_group();
+    if cmd.pattern.has_literal_specials() {
+        state.status.set_info(substitute::LITERAL_PATTERNS_MSG);
+    }
+    effects
+}
+
 fn handle_palette_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
     let is_up = key.code == KeyCode::Up || key == Key::ctrl('p');
     let is_down = key.code == KeyCode::Down || key == Key::ctrl('n');
@@ -937,6 +1038,12 @@ fn handle_palette_cmdline_enter(state: &mut State, input: &str, now: Instant) ->
             update(state, msg, now)
         }
         Ok((cmdline::Dispatch::Ex(cmd), swapped)) => {
+            if !state.vim_mode() && matches!(cmd, ExCommand::Normal { .. }) {
+                if let Overlay::Palette(ref mut p) = state.overlay {
+                    p.error = Some(ex::ExError::NeedsVim("normal").to_string());
+                }
+                return Vec::new();
+            }
             state.overlay = Overlay::None;
             let fx = update(state, Message::Ex(cmd), now);
             if swapped {
