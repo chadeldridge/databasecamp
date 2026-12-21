@@ -45,7 +45,7 @@ pub fn view(state: &State, frame: &mut Frame, now: Instant) {
             match &state.overlay {
                 Overlay::Confirm(c) => panes::confirm::render(state, c, frame),
                 Overlay::RunChoice(rc) => panes::run_choice::render(rc, frame),
-                Overlay::None | Overlay::Palette(_) => {}
+                Overlay::None | Overlay::Palette(_) | Overlay::SubstituteConfirm(_) => {}
             }
         }
     }

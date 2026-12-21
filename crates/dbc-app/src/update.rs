@@ -15,7 +15,7 @@ use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolu
 use crate::message::{GridMsg, Message, ModeChangeReason, PasteSpec};
 use crate::mode::format_idle_duration;
 use crate::palette::complete::{self, Completion};
-use crate::palette::ex::{self, ExCommand, ExCtx};
+use crate::palette::ex::{self, ExCommand, ExCtx, SubstituteConfirmState, substitute};
 use crate::palette::{PaletteForm, PaletteState, cmdline, rank_commands};
 use crate::state::{
     ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice, RunChoiceState,
@@ -135,6 +135,11 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
 }
 
 fn handle_ex(state: &mut State, cmd: &ExCommand) -> Vec<Effect> {
+    if let ExCommand::Substitute(sub) = cmd
+        && sub.confirm
+    {
+        return start_substitute_confirm(state, sub.clone());
+    }
     let vim_on = state.vim_mode();
     let editor = state.editor.current_mut();
     let clip = (!vim_on)
@@ -469,6 +474,10 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
         effects.extend(handle_palette_key(state, key, now));
         return effects;
     }
+    if matches!(state.overlay, Overlay::SubstituteConfirm(_)) {
+        handle_substitute_confirm_key(state, key);
+        return effects;
+    }
     if !state.pending_keys.is_empty() {
         let mut seq = state.pending_keys.clone();
         seq.push(key);
@@ -538,6 +547,140 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
         effects.extend(update(state, Message::Editor(editor_msg), now));
     }
     effects
+}
+
+fn start_substitute_confirm(state: &mut State, cmd: ex::SubstituteCmd) -> Vec<Effect> {
+    let buf = &mut state.editor.current_mut().buffer;
+    if let Some((line, m)) = substitute::find_next_match(buf, &cmd, cmd.range.start, 0) {
+        buf.begin_undo_group();
+        let col = buf.line_text(line)[..m.start].chars().count();
+        buf.set_cursor(buf.line_to_char(line) + col, None);
+        state.overlay = Overlay::SubstituteConfirm(SubstituteConfirmState {
+            cmd,
+            line,
+            byte: m.start,
+            done: 0,
+        });
+    } else {
+        state
+            .status
+            .set_info(substitute::format_outcome(&cmd, 0, 0));
+    }
+    Vec::new()
+}
+
+fn handle_substitute_confirm_key(state: &mut State, key: Key) {
+    let Overlay::SubstituteConfirm(mut sub) = std::mem::take(&mut state.overlay) else {
+        return;
+    };
+    let buf = &mut state.editor.current_mut().buffer;
+    let cur_match = substitute::find_next_match(buf, &sub.cmd, sub.line, sub.byte);
+    let action = match key.code {
+        KeyCode::Char('y') => 'y',
+        KeyCode::Char('n') => 'n',
+        KeyCode::Char('a') => 'a',
+        KeyCode::Char('l') => 'l',
+        KeyCode::Char('q') | KeyCode::Esc => 'q',
+        _ => {
+            state.overlay = Overlay::SubstituteConfirm(sub);
+            return;
+        }
+    };
+    let mut next_pos = None;
+    if let Some((line, m)) = cur_match {
+        match action {
+            'y' | 'l' => {
+                let repl_len =
+                    substitute::replace_single_match(buf, line, &m, &sub.cmd.replacement);
+                sub.done += 1;
+                if action == 'y' {
+                    next_pos = Some(advance_after(
+                        &buf.line_text(line),
+                        line,
+                        m.start + repl_len,
+                        m.is_empty(),
+                        sub.cmd.global,
+                    ));
+                }
+            }
+            'n' => {
+                next_pos = Some(advance_after(
+                    &buf.line_text(line),
+                    line,
+                    m.end,
+                    m.is_empty(),
+                    sub.cmd.global,
+                ));
+            }
+            'a' => {
+                let mut pos = (line, m);
+                loop {
+                    let repl_len =
+                        substitute::replace_single_match(buf, pos.0, &pos.1, &sub.cmd.replacement);
+                    sub.done += 1;
+                    let (nl, nb) = advance_after(
+                        &buf.line_text(pos.0),
+                        pos.0,
+                        pos.1.start + repl_len,
+                        pos.1.is_empty(),
+                        sub.cmd.global,
+                    );
+                    match substitute::find_next_match(buf, &sub.cmd, nl, nb) {
+                        Some(n) => pos = n,
+                        None => break,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some((nl, nb)) = next_pos
+        && let Some((line, m)) = substitute::find_next_match(buf, &sub.cmd, nl, nb)
+    {
+        let col = buf.line_text(line)[..m.start].chars().count();
+        buf.set_cursor(buf.line_to_char(line) + col, None);
+        sub.line = line;
+        sub.byte = m.start;
+        state.overlay = Overlay::SubstituteConfirm(sub);
+    } else {
+        buf.end_undo_group();
+        let msg = if sub.cmd.pattern.has_literal_specials() {
+            substitute::LITERAL_PATTERNS_MSG.to_owned()
+        } else {
+            format!(
+                "{} substitution{}",
+                sub.done,
+                if sub.done == 1 { "" } else { "s" }
+            )
+        };
+        state.status.set_info(msg);
+    }
+}
+
+fn advance_after(
+    line_text: &str,
+    line: usize,
+    byte: usize,
+    was_empty: bool,
+    global: bool,
+) -> (usize, usize) {
+    if !global {
+        return (line + 1, 0);
+    }
+    if was_empty {
+        let step = line_text[byte.min(line_text.len())..]
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+        let next = byte + step;
+        if next > line_text.len() {
+            (line + 1, 0)
+        } else {
+            (line, next)
+        }
+    } else {
+        (line, byte)
+    }
 }
 
 fn handle_palette_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
@@ -756,7 +899,9 @@ fn handle_palette_cmdline_enter(state: &mut State, input: &str, now: Instant) ->
             visual: state.vim.last_visual_lines(),
         }
     };
-    match cmdline::dispatch_with_ctx(&parsed, &ctx) {
+    let smartcase = state.vim_options.smartcase_search;
+    let last_search = state.vim.last_search().map(|s| s.pattern.as_str());
+    match cmdline::dispatch_with_opts(&parsed, &ctx, smartcase, last_search) {
         Ok((cmdline::Dispatch::App(msg), _)) => {
             state.overlay = Overlay::None;
             update(state, msg, now)
