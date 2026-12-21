@@ -6,6 +6,7 @@ use datagear::sql::{StatementSpan, split_spans};
 use datagear::{AccessMode, ExecOpts};
 use datapack::guard::App;
 
+use crate::command;
 use crate::editor::EditorMsg;
 use crate::effect::Effect;
 use crate::input::{Key, KeyCode};
@@ -99,14 +100,14 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::SaveScript(_)
         | Message::OpenFile(_)
         | Message::Set(_)
-        | Message::Help(_)
-        | Message::PaneSearchOpen
-        | Message::PaneSearchNext
-        | Message::PaneSearchPrev
-        | Message::RunChoicePrev
+        | Message::Help(_) => Vec::new(),
+        Message::PaneSearchOpen | Message::PaneSearchNext | Message::PaneSearchPrev => {
+            handle_pane_search_msg(state, &msg)
+        }
+        Message::RunChoicePrev
         | Message::RunChoiceNext
         | Message::RunChoiceConfirm
-        | Message::RunChoiceCancel => Vec::new(),
+        | Message::RunChoiceCancel => handle_run_choice_msg(state, &msg, now),
         Message::SetStatus(text) => set_status(state, text),
         Message::Yank { .. } => handle_yank(state, msg),
         Message::PasteClipboard(paste) => vec![Effect::ClipboardGet { paste }],
@@ -417,11 +418,18 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
 }
 
 fn dispatch_command(state: &mut State, cmd: CommandId, args: &Args, now: Instant) -> Vec<Effect> {
-    if let Some(msg) = keymap::default_message(&cmd, args) {
-        return update(state, msg, now);
+    match command::to_message(cmd, args) {
+        Ok(msg) => update(state, msg, now),
+        Err(err) => {
+            state.status.set_error(err.to_string());
+            Vec::new()
+        }
     }
-    match cmd.0 {
-        "pane-search-open"
+}
+
+fn handle_pane_search_msg(state: &mut State, msg: &Message) -> Vec<Effect> {
+    match msg {
+        Message::PaneSearchOpen
             if matches!(
                 state.focus,
                 Focus::Connections | Focus::Schema | Focus::Grid
@@ -434,22 +442,21 @@ fn dispatch_command(state: &mut State, cmd: CommandId, args: &Args, now: Instant
                 matches: Vec::new(),
                 current: 0,
             });
-            return Vec::new();
         }
-        "pane-search-next" => {
-            step_pane_search(state, true);
-            return Vec::new();
-        }
-        "pane-search-prev" => {
-            step_pane_search(state, false);
-            return Vec::new();
-        }
+        Message::PaneSearchNext => step_pane_search(state, true),
+        Message::PaneSearchPrev => step_pane_search(state, false),
         _ => {}
     }
+    Vec::new()
+}
+
+fn handle_run_choice_msg(state: &mut State, msg: &Message, now: Instant) -> Vec<Effect> {
     if let Overlay::RunChoice(ref mut choice) = state.overlay {
-        match cmd.0 {
-            "run-choice-prev" | "run-choice-next" => choice.selected = (choice.selected + 1) % 2,
-            "run-choice-confirm" => {
+        match msg {
+            Message::RunChoicePrev | Message::RunChoiceNext => {
+                choice.selected = (choice.selected + 1) % 2;
+            }
+            Message::RunChoiceConfirm => {
                 let c = if choice.selected == 0 {
                     RunChoice::Single
                 } else {
@@ -457,7 +464,7 @@ fn dispatch_command(state: &mut State, cmd: CommandId, args: &Args, now: Instant
                 };
                 return update(state, Message::ConfirmRunChoice(c), now);
             }
-            "run-choice-cancel" => state.overlay = Overlay::None,
+            Message::RunChoiceCancel => state.overlay = Overlay::None,
             _ => {}
         }
     }
