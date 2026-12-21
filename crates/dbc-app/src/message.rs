@@ -1,5 +1,6 @@
 //! Application messages processed by [`update`](crate::update()).
 
+use std::path::PathBuf;
 use std::time::Instant;
 
 use datagear::{AccessMode, SchemaTree};
@@ -194,4 +195,35 @@ pub enum Message {
     },
     /// Replay a recorded sequence of Vim keys as a single undo group (used by `.`).
     ReplayVimKeys(Vec<Key>),
+    /// Toggle modal Vim editing on or off.
+    ToggleVim,
+    /// Export the active result set to a CSV file.
+    ExportCsv {
+        /// Destination file path.
+        path: PathBuf,
+        /// Whether an existing file may be overwritten (`:export!`).
+        overwrite: bool,
+    },
+    /// Save the active editor script, optionally to a new path.
+    SaveScript(Option<String>),
+    /// Open a SQL file into a new editor tab.
+    OpenFile(PathBuf),
+    /// Apply one or more `:set` expressions.
+    Set(Vec<String>),
+    /// Open the help overlay, optionally focused on a topic.
+    Help(Option<String>),
+    /// Open the inline literal search prompt in the active non-editor pane.
+    PaneSearchOpen,
+    /// Jump to the next pane search match.
+    PaneSearchNext,
+    /// Jump to the previous pane search match.
+    PaneSearchPrev,
+    /// Move selection up in the run-choice overlay.
+    RunChoicePrev,
+    /// Move selection down in the run-choice overlay.
+    RunChoiceNext,
+    /// Confirm the highlighted option in the run-choice overlay.
+    RunChoiceConfirm,
+    /// Dismiss the run-choice overlay.
+    RunChoiceCancel,
 }
