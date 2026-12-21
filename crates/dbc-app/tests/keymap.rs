@@ -2,11 +2,12 @@ use std::time::{Duration, Instant};
 
 use datagear::AccessMode;
 use datapack::guard::App;
+use dbc_app::command::{self, REGISTRY};
 use dbc_app::editor::{EditorMsg, EditorTabsMsg, Motion};
 use dbc_app::input::{Key, KeyCode, Modifiers};
 use dbc_app::keymap::{
-    Binding, CommandId, Context, ContextPredicate, KEY_SEQUENCE_TIMEOUT, Keymap, Resolution,
-    default_message, editor_key,
+    Args, Binding, BindingAction, CommandId, Context, ContextExpr, KEY_SEQUENCE_TIMEOUT, Keymap,
+    Resolution, editor_key, parse_context, parse_keys,
 };
 use dbc_app::message::{ListMsg, TreeMsg};
 use dbc_app::vim::{VimMode, VisualKind};
@@ -19,11 +20,21 @@ fn key(spec: &str) -> Key {
     Key::parse(spec).unwrap_or_else(|e| panic!("invalid test key {spec:?}: {e}"))
 }
 
-fn arg_vec(arg: &str) -> Vec<String> {
-    (!arg.is_empty())
+fn cmd_args(arg: &str) -> Args {
+    let values = (!arg.is_empty())
         .then(|| arg.to_owned())
         .into_iter()
-        .collect()
+        .collect();
+    Args {
+        bang: false,
+        values,
+    }
+}
+
+fn cmd_id(name: &str) -> CommandId {
+    command::lookup(name)
+        .unwrap_or_else(|| panic!("unknown command {name}"))
+        .id
 }
 
 fn send(state: &mut State, spec: &str, now: Instant) -> Vec<Effect> {
@@ -106,18 +117,25 @@ fn default_keymap_resolves_every_r2_row() {
         (Ed, Rc, "escape", "run-choice-cancel", ""),
     ];
     for &(focus, overlay, specs, cmd, arg) in cases {
-        let want = Resolution::Command(CommandId(cmd), arg_vec(arg));
+        let want = Resolution::Command(cmd_id(cmd), cmd_args(arg));
         for spec in specs.split_whitespace() {
             assert_eq!(resolve(&km, focus, overlay, spec), want, "{spec}");
         }
     }
     for idx in 0usize..8 {
         let spec = format!("alt-{}", idx + 1);
-        let a = vec![idx.to_string()];
-        let want_g = Resolution::Command(CommandId("grid-select-tab"), a.clone());
-        let want_e = Resolution::Command(CommandId("select-tab"), a);
-        assert_eq!(resolve(&km, Grd, No, &spec), want_g);
-        assert_eq!(resolve(&km, Ed, No, &spec), want_e);
+        let a = Args {
+            bang: false,
+            values: vec![idx.to_string()],
+        };
+        assert_eq!(
+            resolve(&km, Grd, No, &spec),
+            Resolution::Command(CommandId::GridSelectTab, a.clone())
+        );
+        assert_eq!(
+            resolve(&km, Ed, No, &spec),
+            Resolution::Command(CommandId::SelectTab, a)
+        );
     }
 }
 
@@ -203,7 +221,7 @@ fn routing_handles_editor_grid_confirm_and_quit_precedence() {
     assert_eq!(state, before);
 
     for f in [F::Connections, F::Schema, F::Editor, F::Grid] {
-        let want = Resolution::Command(CommandId("quit"), vec![]);
+        let want = Resolution::Command(CommandId::Quit, Args::default());
         assert_eq!(resolve(&km, f, O::None, "ctrl-q"), want);
     }
     for ov in [O::Confirm, O::RunChoice] {
@@ -238,16 +256,15 @@ fn routing_handles_editor_grid_confirm_and_quit_precedence() {
 
 #[test]
 fn ambiguous_prefix_flushes_on_timeout_and_mismatch() {
-    let b = |keys: &[&str], cmd, arg| Binding {
-        keys: keys.iter().map(|k| key(k)).collect(),
-        context: ContextPredicate::Global,
-        command: CommandId(cmd),
-        args: arg_vec(arg),
+    let b = |keys: &str, cmd, arg| Binding {
+        keys: parse_keys(keys).unwrap_or_else(|e| panic!("{e}")),
+        context: parse_context("true").unwrap_or_else(|e| panic!("{e}")),
+        action: BindingAction::Command(cmd_id(cmd), cmd_args(arg)),
     };
     let custom = Keymap::from_bindings(vec![
-        b(&["g"], "new-tab", ""),
-        b(&["g", "g"], "focus", "grid"),
-        b(&["j"], "focus", "schema"),
+        b("g", "new-tab", ""),
+        b("g g", "focus", "grid"),
+        b("j", "focus", "schema"),
     ]);
     let mk = || {
         let mut s = State::new(vec![], App::Studio);
@@ -260,7 +277,10 @@ fn ambiguous_prefix_flushes_on_timeout_and_mismatch() {
     let _ = send(&mut s, "g", t0);
     assert_eq!(s.pending_keys, vec![key("g")]);
     assert_eq!(s.pending_since, Some(t0));
-    assert_eq!(s.pending_fallback, Some((CommandId("new-tab"), vec![])));
+    assert_eq!(
+        s.pending_fallback,
+        Some((CommandId::NewTab, Args::default()))
+    );
     let before = t0 + KEY_SEQUENCE_TIMEOUT.saturating_sub(Duration::from_millis(1));
     let _ = update(&mut s, Message::Tick(before), before);
     assert_eq!(s.editor.tabs.len(), 1);
@@ -284,7 +304,7 @@ fn default_message_and_vim_types() {
     use Message as M;
     use RunChoice as R;
     let ok = |c, a, p: fn(Message) -> bool| {
-        assert!(default_message(&CommandId(c), &arg_vec(a)).is_some_and(p));
+        assert!(command::to_message(cmd_id(c), &cmd_args(a)).is_ok_and(p));
     };
     ok("run", "", |m| matches!(m, M::Run));
     ok("confirm-yes", "", |m| matches!(m, M::ConfirmYes));
@@ -316,9 +336,170 @@ fn default_message_and_vim_types() {
     ok("tree-toggle", "", |m| {
         matches!(m, M::Schema(TreeMsg::Toggle))
     });
-    assert!(default_message(&CommandId("unknown-command"), &Vec::new()).is_none());
+    assert!(command::lookup("unknown-command").is_none());
     assert_eq!(
         Some(VimMode::Visual(VisualKind::Line)),
         Some(VimMode::Visual(VisualKind::Line))
     );
+}
+
+fn sample_contexts() -> Vec<Context> {
+    let mut out = Vec::new();
+    for overlay in [
+        OverlayKind::None,
+        OverlayKind::Confirm,
+        OverlayKind::RunChoice,
+    ] {
+        for focus in [
+            Focus::Connections,
+            Focus::Schema,
+            Focus::Editor,
+            Focus::Grid,
+        ] {
+            for vim in [
+                None,
+                Some(VimMode::Normal),
+                Some(VimMode::Insert),
+                Some(VimMode::Visual(VisualKind::Char)),
+                Some(VimMode::Replace),
+                Some(VimMode::OperatorPending),
+            ] {
+                for connected in [false, true] {
+                    out.push(Context {
+                        focus,
+                        overlay,
+                        vim,
+                        connected,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sample_context_satisfying(expr: &ContextExpr) -> Context {
+    sample_contexts()
+        .into_iter()
+        .find(|c| expr.matches(c))
+        .unwrap_or_else(|| panic!("no context satisfies {expr:?}"))
+}
+
+#[test]
+fn every_default_binding_resolves_in_its_context() {
+    let km = Keymap::from_registry();
+    for s in REGISTRY {
+        for (ctx_src, keys_src) in s.default_bindings {
+            let expr = parse_context(ctx_src).unwrap_or_else(|e| panic!("{ctx_src}: {e}"));
+            let ctx = sample_context_satisfying(&expr);
+            let keys = parse_keys(keys_src).unwrap_or_else(|e| panic!("{keys_src}: {e}"));
+            match km.resolve(&ctx, &keys) {
+                Resolution::Command(id, _) | Resolution::Ambiguous(id, _) => {
+                    assert_eq!(id, s.id, "{keys_src} in {ctx_src}");
+                }
+                r => panic!("{keys_src} in {ctx_src}: {r:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn no_two_defaults_share_keys_in_overlapping_contexts() {
+    let all: Vec<_> = REGISTRY
+        .iter()
+        .flat_map(|s| {
+            s.default_bindings.iter().map(move |&(c, k)| {
+                (
+                    s.name,
+                    parse_context(c).unwrap_or_else(|e| panic!("{c}: {e}")),
+                    parse_keys(k).unwrap_or_else(|e| panic!("{k}: {e}")),
+                )
+            })
+        })
+        .collect();
+    let ctxs = sample_contexts();
+    for i in 0..all.len() {
+        for j in (i + 1)..all.len() {
+            if all[i].2 == all[j].2 {
+                assert!(
+                    !ctxs
+                        .iter()
+                        .any(|c| all[i].1.matches(c) && all[j].1.matches(c)),
+                    "overlap: {} and {}",
+                    all[i].0,
+                    all[j].0
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn palette_keys_work_in_every_mode() {
+    let km = Keymap::from_registry();
+    for vim in [
+        None,
+        Some(VimMode::Normal),
+        Some(VimMode::Insert),
+        Some(VimMode::Visual(VisualKind::Char)),
+    ] {
+        for focus in [
+            Focus::Editor,
+            Focus::Grid,
+            Focus::Schema,
+            Focus::Connections,
+        ] {
+            let ctx = Context {
+                focus,
+                overlay: OverlayKind::None,
+                vim,
+                connected: false,
+            };
+            for k in ["ctrl-shift-p", "ctrl-p"] {
+                let keys = parse_keys(k).unwrap_or_else(|e| panic!("{k}: {e}"));
+                assert!(
+                    matches!(
+                        km.resolve(&ctx, &keys),
+                        Resolution::Command(CommandId::Palette, _)
+                    ),
+                    "{k} {focus:?} {vim:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn context_grammar() {
+    let ctx = |focus, vim| Context {
+        focus,
+        overlay: OverlayKind::None,
+        vim,
+        connected: false,
+    };
+    let e =
+        parse_context("editor && vim_mode == normal || !grid").unwrap_or_else(|e| panic!("{e}"));
+    assert!(e.matches(&ctx(Focus::Editor, Some(VimMode::Normal))));
+    assert!(e.matches(&ctx(Focus::Schema, None)));
+    assert!(!e.matches(&ctx(Focus::Grid, None)));
+    assert!(parse_context("editor &&").is_err());
+    assert!(parse_context("bogus").is_err());
+}
+
+#[test]
+fn key_syntax() {
+    assert_eq!(
+        parse_keys("ctrl-shift-p"),
+        Ok(vec![Key {
+            code: KeyCode::Char('p'),
+            mods: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            }
+        }])
+    );
+    assert_eq!(parse_keys("g g").map(|v| v.len()), Ok(2));
+    assert!(parse_keys("ctrl-").is_err());
+    assert!(parse_keys("").is_err());
 }
