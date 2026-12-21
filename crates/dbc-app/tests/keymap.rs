@@ -224,7 +224,7 @@ fn routing_handles_editor_grid_confirm_and_quit_precedence() {
         let want = Resolution::Command(CommandId::Quit, Args::default());
         assert_eq!(resolve(&km, f, O::None, "ctrl-q"), want);
     }
-    for ov in [O::Confirm, O::RunChoice] {
+    for ov in [O::Confirm, O::RunChoice, O::Palette] {
         assert_eq!(resolve(&km, F::Editor, ov, "ctrl-q"), Resolution::Unbound);
     }
 
@@ -349,6 +349,7 @@ fn sample_contexts() -> Vec<Context> {
         OverlayKind::None,
         OverlayKind::Confirm,
         OverlayKind::RunChoice,
+        OverlayKind::Palette,
     ] {
         for focus in [
             Focus::Connections,

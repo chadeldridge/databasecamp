@@ -26,6 +26,7 @@ tracing.workspace = true
 secrecy.workspace = true
 thiserror.workspace = true
 arboard.workspace = true
+nucleo.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

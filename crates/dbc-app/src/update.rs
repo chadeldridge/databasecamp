@@ -13,6 +13,7 @@ use crate::input::{Key, KeyCode};
 use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolution};
 use crate::message::{GridMsg, Message, ModeChangeReason, PasteSpec};
 use crate::mode::format_idle_duration;
+use crate::palette::{PaletteForm, PaletteState, rank_commands};
 use crate::state::{
     ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice, RunChoiceState,
     RunState, State,
@@ -94,9 +95,16 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::ConfirmYes
         | Message::ModeChanged { .. }
         | Message::ModeFailed(_) => handle_mode_lifecycle(state, msg),
-        Message::OpenPalette { .. }
-        | Message::ToggleVim
-        | Message::ExportCsv { .. }
+        Message::OpenPalette { prefill } => {
+            let origin = current_context(state);
+            state.overlay = Overlay::Palette(PaletteState::open(&prefill, origin, state));
+            Vec::new()
+        }
+        Message::ToggleVim => {
+            state.set_vim_mode(!state.vim_mode());
+            Vec::new()
+        }
+        Message::ExportCsv { .. }
         | Message::SaveScript(_)
         | Message::OpenFile(_)
         | Message::Set(_)
@@ -312,6 +320,15 @@ fn flush_expired_pending(state: &mut State, now: Instant) -> Vec<Effect> {
     })
 }
 
+fn current_context(state: &State) -> Context {
+    Context {
+        focus: state.focus,
+        overlay: state.overlay_kind(),
+        vim: state.vim_mode().then(|| state.vim.mode()),
+        connected: matches!(state.conn, Conn::Connected(_)),
+    }
+}
+
 fn apply_resolution(
     state: &mut State,
     seq: &[Key],
@@ -319,12 +336,7 @@ fn apply_resolution(
     now: Instant,
     effects: &mut Vec<Effect>,
 ) -> bool {
-    let ctx = Context {
-        focus: state.focus,
-        overlay: state.overlay_kind(),
-        vim: state.vim_mode().then(|| state.vim.mode()),
-        connected: matches!(state.conn, Conn::Connected(_)),
-    };
+    let ctx = current_context(state);
     match state.keymap.resolve(&ctx, seq) {
         Resolution::Command(cmd, args) => {
             let _ = clear_pending(state);
@@ -346,6 +358,10 @@ fn apply_resolution(
 
 fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
     let mut effects = flush_expired_pending(state, now);
+    if matches!(state.overlay, Overlay::Palette(_)) {
+        effects.extend(handle_palette_key(state, key, now));
+        return effects;
+    }
     if !state.pending_keys.is_empty() {
         let mut seq = state.pending_keys.clone();
         seq.push(key);
@@ -415,6 +431,134 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
         effects.extend(update(state, Message::Editor(editor_msg), now));
     }
     effects
+}
+
+fn handle_palette_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
+    let is_up = key.code == KeyCode::Up || key == Key::ctrl('p');
+    let is_down = key.code == KeyCode::Down || key == Key::ctrl('n');
+    let is_printable = !key.mods.ctrl && !key.mods.alt && !key.mods.super_;
+    if key.code == KeyCode::Esc {
+        state.overlay = Overlay::None;
+        return Vec::new();
+    }
+    if is_up || is_down {
+        if let Overlay::Palette(ref mut p) = state.overlay {
+            if is_up {
+                p.selected = p.selected.saturating_sub(1);
+            } else if !p.items.is_empty() {
+                p.selected = (p.selected + 1).min(p.items.len() - 1);
+            }
+        }
+        return Vec::new();
+    }
+    match key.code {
+        KeyCode::Left => {
+            if let Overlay::Palette(ref mut p) = state.overlay {
+                p.cursor = p.cursor.saturating_sub(1);
+            }
+        }
+        KeyCode::Right => {
+            if let Overlay::Palette(ref mut p) = state.overlay {
+                p.cursor = (p.cursor + 1).min(p.input.chars().count());
+            }
+        }
+        KeyCode::Home => {
+            if let Overlay::Palette(ref mut p) = state.overlay {
+                p.cursor = 0;
+            }
+        }
+        KeyCode::End => {
+            if let Overlay::Palette(ref mut p) = state.overlay {
+                p.cursor = p.input.chars().count();
+            }
+        }
+        KeyCode::Backspace => return handle_palette_backspace(state),
+        KeyCode::Enter => return handle_palette_enter(state, now),
+        KeyCode::Char(ch) if is_printable && !ch.is_control() => {
+            let rerank = if let Overlay::Palette(ref mut p) = state.overlay {
+                if p.form == PaletteForm::Fuzzy && p.input.is_empty() && ch == ':' {
+                    p.switch_to_command_line(":".to_owned());
+                    None
+                } else {
+                    p.insert_char(ch);
+                    (p.form == PaletteForm::Fuzzy).then(|| (p.input.clone(), p.origin))
+                }
+            } else {
+                None
+            };
+            if let Some((query, origin)) = rerank {
+                let items = rank_commands(&query, &origin, state);
+                if let Overlay::Palette(ref mut p) = state.overlay {
+                    p.items = items;
+                    p.selected = 0;
+                }
+            }
+        }
+        _ => {}
+    }
+    Vec::new()
+}
+
+fn handle_palette_backspace(state: &mut State) -> Vec<Effect> {
+    let (close, rerank) = if let Overlay::Palette(ref mut p) = state.overlay {
+        if p.input.is_empty() {
+            (true, None)
+        } else {
+            let changed = p.backspace();
+            let q = (changed && p.form == PaletteForm::Fuzzy).then(|| (p.input.clone(), p.origin));
+            (false, q)
+        }
+    } else {
+        (false, None)
+    };
+    if close {
+        state.overlay = Overlay::None;
+    } else if let Some((query, origin)) = rerank {
+        let items = rank_commands(&query, &origin, state);
+        if let Overlay::Palette(ref mut p) = state.overlay {
+            p.items = items;
+            p.selected = 0;
+        }
+    }
+    Vec::new()
+}
+
+fn handle_palette_enter(state: &mut State, now: Instant) -> Vec<Effect> {
+    let selected = match &state.overlay {
+        Overlay::Palette(p) if p.form == PaletteForm::Fuzzy => p
+            .items
+            .get(p.selected)
+            .map(|item| (item.id, item.name, item.available)),
+        _ => return Vec::new(),
+    };
+    let Some((id, name, available)) = selected else {
+        return Vec::new();
+    };
+    if !available {
+        if let Overlay::Palette(ref mut p) = state.overlay {
+            p.error = Some(format!("`{name}` is not available in this context"));
+        }
+        return Vec::new();
+    }
+    let spec = command::spec(id);
+    if spec.args.iter().any(|a| !a.optional) {
+        if let Overlay::Palette(ref mut p) = state.overlay {
+            p.switch_to_command_line(format!(":{name} "));
+        }
+        return Vec::new();
+    }
+    match command::to_message(id, &Args::default()) {
+        Ok(msg) => {
+            state.overlay = Overlay::None;
+            update(state, msg, now)
+        }
+        Err(err) => {
+            if let Overlay::Palette(ref mut p) = state.overlay {
+                p.error = Some(err.to_string());
+            }
+            Vec::new()
+        }
+    }
 }
 
 fn dispatch_command(state: &mut State, cmd: CommandId, args: &Args, now: Instant) -> Vec<Effect> {

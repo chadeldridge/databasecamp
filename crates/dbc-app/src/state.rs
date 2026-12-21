@@ -12,6 +12,7 @@ pub use crate::grid::GridState;
 use crate::input::Key;
 use crate::keymap::{Args, CommandId, Keymap};
 use crate::mode::{StatusView, confirm_prompt, mode_badge};
+use crate::palette::PaletteState;
 pub use crate::schema::SchemaState;
 use crate::vim::{VimOptions, VimState};
 
@@ -39,6 +40,8 @@ pub enum OverlayKind {
     Confirm,
     /// Single-statement vs. sequence execution prompt.
     RunChoice,
+    /// Command palette and `:` command-line overlay.
+    Palette,
 }
 
 /// Active modal overlay, if any.
@@ -51,6 +54,8 @@ pub enum Overlay {
     Confirm(ConfirmState),
     /// Single-statement vs. sequence execution prompt.
     RunChoice(RunChoiceState),
+    /// Command palette and `:` command-line overlay.
+    Palette(PaletteState),
 }
 
 /// State for the access-mode escalation confirmation overlay.
@@ -323,6 +328,7 @@ impl State {
             Overlay::None => OverlayKind::None,
             Overlay::Confirm(_) => OverlayKind::Confirm,
             Overlay::RunChoice(_) => OverlayKind::RunChoice,
+            Overlay::Palette(_) => OverlayKind::Palette,
         }
     }
 

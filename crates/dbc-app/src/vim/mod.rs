@@ -1543,6 +1543,8 @@ mod tests {
             let _ = update(&mut s, m, Instant::now());
         }
         assert!(s.editor.current().buffer.selection().is_none());
+        assert_eq!(s.overlay_kind(), crate::state::OverlayKind::Palette);
+        feed(&mut s, "<Esc>");
         feed(&mut s, "Vk<Esc>");
         assert_eq!(
             (s.vim.mode(), s.vim.last_visual_lines()),
