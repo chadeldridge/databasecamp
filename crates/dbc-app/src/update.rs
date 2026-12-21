@@ -1,5 +1,6 @@
 //! Pure TEA state transition function.
 
+use std::ffi::OsStr;
 use std::time::Instant;
 
 use datagear::sql::{StatementSpan, split_spans};
@@ -7,13 +8,13 @@ use datagear::{AccessMode, ExecOpts};
 use datapack::guard::App;
 
 use crate::command;
-use crate::editor::EditorMsg;
+use crate::editor::{EditorMsg, TabOrigin};
 use crate::effect::Effect;
 use crate::input::{Key, KeyCode};
 use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolution};
 use crate::message::{GridMsg, Message, ModeChangeReason, PasteSpec};
 use crate::mode::format_idle_duration;
-use crate::palette::{PaletteForm, PaletteState, rank_commands};
+use crate::palette::{PaletteForm, PaletteState, cmdline, rank_commands};
 use crate::state::{
     ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice, RunChoiceState,
     RunState, State,
@@ -104,11 +105,12 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
             state.set_vim_mode(!state.vim_mode());
             Vec::new()
         }
-        Message::ExportCsv { .. }
+        Message::OpenFile(_)
+        | Message::FileOpened { .. }
+        | Message::FileError { .. }
         | Message::SaveScript(_)
-        | Message::OpenFile(_)
-        | Message::Set(_)
-        | Message::Help(_) => Vec::new(),
+        | Message::Help(_) => handle_file_or_stub_msg(state, msg),
+        Message::ExportCsv { .. } | Message::Set(_) => Vec::new(),
         Message::PaneSearchOpen | Message::PaneSearchNext | Message::PaneSearchPrev => {
             handle_pane_search_msg(state, &msg)
         }
@@ -122,6 +124,33 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::ClipboardText { text, paste } => handle_clipboard_text(state, text, paste, now),
         Message::ClipboardFailed { paste } => handle_clipboard_failed(state, paste, now),
         Message::ReplayVimKeys(keys) => replay_vim_keys(state, keys, now),
+    }
+}
+
+fn handle_file_or_stub_msg(state: &mut State, msg: Message) -> Vec<Effect> {
+    match msg {
+        Message::OpenFile(path) => vec![Effect::OpenFile(path)],
+        Message::FileOpened { path, text } => {
+            let title = path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .map_or_else(|| path.to_string_lossy().into_owned(), str::to_owned);
+            let _ = state.open_tab(title, text, TabOrigin::File(path));
+            Vec::new()
+        }
+        Message::FileError { error, .. } => {
+            state.status.set_error(error);
+            Vec::new()
+        }
+        Message::SaveScript(_) => {
+            state.status.set_info("saving scripts is not available yet");
+            Vec::new()
+        }
+        Message::Help(_) => {
+            state.status.set_info("help is not available yet");
+            Vec::new()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -524,34 +553,86 @@ fn handle_palette_backspace(state: &mut State) -> Vec<Effect> {
 }
 
 fn handle_palette_enter(state: &mut State, now: Instant) -> Vec<Effect> {
-    let selected = match &state.overlay {
-        Overlay::Palette(p) if p.form == PaletteForm::Fuzzy => p
-            .items
-            .get(p.selected)
-            .map(|item| (item.id, item.name, item.available)),
-        _ => return Vec::new(),
-    };
-    let Some((id, name, available)) = selected else {
-        return Vec::new();
-    };
-    if !available {
-        if let Overlay::Palette(ref mut p) = state.overlay {
-            p.error = Some(format!("`{name}` is not available in this context"));
+    enum Action {
+        Fuzzy {
+            id: CommandId,
+            name: &'static str,
+            available: bool,
+        },
+        CommandLine(String),
+        None,
+    }
+    let action = match &state.overlay {
+        Overlay::Palette(p) if p.form == PaletteForm::Fuzzy => {
+            p.items
+                .get(p.selected)
+                .map_or(Action::None, |item| Action::Fuzzy {
+                    id: item.id,
+                    name: item.name,
+                    available: item.available,
+                })
         }
+        Overlay::Palette(p) => Action::CommandLine(p.input.clone()),
+        _ => Action::None,
+    };
+    match action {
+        Action::None => Vec::new(),
+        Action::CommandLine(input) => handle_palette_cmdline_enter(state, &input, now),
+        Action::Fuzzy {
+            id,
+            name,
+            available,
+        } => {
+            if !available {
+                if let Overlay::Palette(ref mut p) = state.overlay {
+                    p.error = Some(format!("`{name}` is not available in this context"));
+                }
+                return Vec::new();
+            }
+            let spec = command::spec(id);
+            if spec.args.iter().any(|a| !a.optional) {
+                if let Overlay::Palette(ref mut p) = state.overlay {
+                    p.switch_to_command_line(format!(":{name} "));
+                }
+                return Vec::new();
+            }
+            match command::to_message(id, &Args::default()) {
+                Ok(msg) => {
+                    state.overlay = Overlay::None;
+                    update(state, msg, now)
+                }
+                Err(err) => {
+                    if let Overlay::Palette(ref mut p) = state.overlay {
+                        p.error = Some(err.to_string());
+                    }
+                    Vec::new()
+                }
+            }
+        }
+    }
+}
+
+fn handle_palette_cmdline_enter(state: &mut State, input: &str, now: Instant) -> Vec<Effect> {
+    let raw = input.strip_prefix(':').unwrap_or(input);
+    if raw.trim().is_empty() {
+        state.overlay = Overlay::None;
         return Vec::new();
     }
-    let spec = command::spec(id);
-    if spec.args.iter().any(|a| !a.optional) {
-        if let Overlay::Palette(ref mut p) = state.overlay {
-            p.switch_to_command_line(format!(":{name} "));
+    let parsed = match cmdline::parse_line(raw) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            if let Overlay::Palette(ref mut p) = state.overlay {
+                p.error = Some(err.to_string());
+            }
+            return Vec::new();
         }
-        return Vec::new();
-    }
-    match command::to_message(id, &Args::default()) {
-        Ok(msg) => {
+    };
+    match cmdline::dispatch(&parsed) {
+        Ok(cmdline::Dispatch::App(msg)) => {
             state.overlay = Overlay::None;
             update(state, msg, now)
         }
+        Ok(cmdline::Dispatch::Ex(_)) => Vec::new(),
         Err(err) => {
             if let Overlay::Palette(ref mut p) = state.overlay {
                 p.error = Some(err.to_string());

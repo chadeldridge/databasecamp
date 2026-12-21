@@ -1,5 +1,6 @@
 //! Command palette state, fuzzy command ranking, and overlay interaction.
 
+pub mod cmdline;
 pub mod fuzzy;
 
 use nucleo::pattern::{CaseMatching, Normalization, Pattern};

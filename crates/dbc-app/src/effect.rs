@@ -1,5 +1,6 @@
 //! Side effects emitted by [`update`](crate::update()) and executed by the runtime.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use datagear::{AccessMode, ExecOpts};
@@ -47,4 +48,6 @@ pub enum Effect {
         /// Paste parameters forwarded back on [`Message::ClipboardText`](crate::Message::ClipboardText).
         paste: PasteSpec,
     },
+    /// Read a local SQL file into a new editor tab.
+    OpenFile(PathBuf),
 }

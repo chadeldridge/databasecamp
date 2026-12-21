@@ -327,3 +327,27 @@ async fn run_after_idle_expiry_emits_mode_changed() {
     assert!(rx.try_recv().is_err());
     assert!(rt.dialect().is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn open_file_reads_contents_and_reports_missing_path() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let existing = dir.path().join("query.sql");
+    std::fs::write(&existing, "SELECT 42;").expect("write sql file");
+    let missing = dir.path().join("missing.sql");
+
+    let (rt, _, _) = setup(Duration::from_mins(1), Arc::new(MemoryStore::new()));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    rt.spawn(Effect::OpenFile(existing.clone()), tx.clone());
+    assert!(matches!(
+        recv_msg(&mut rx).await,
+        Message::FileOpened { path, text } if path == existing && text == "SELECT 42;"
+    ));
+
+    rt.spawn(Effect::OpenFile(missing.clone()), tx);
+    assert!(matches!(
+        recv_msg(&mut rx).await,
+        Message::FileError { path, error }
+            if path == missing && error.contains("missing.sql") && !error.contains("SELECT 42")
+    ));
+}

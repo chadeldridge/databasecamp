@@ -1,12 +1,15 @@
+use std::path::Path;
 use std::time::Instant;
 
 use datagear::AccessMode;
 use datapack::guard::App;
-use dbc_app::command::CommandId;
+use dbc_app::command::{CommandError, CommandId};
+use dbc_app::editor::EditorTabsMsg;
 use dbc_app::input::Key;
 use dbc_app::keymap::Context;
+use dbc_app::palette::cmdline::{CmdlineError, Dispatch, dispatch, parse_line};
 use dbc_app::palette::{PaletteForm, fuzzy, rank_commands};
-use dbc_app::{Conn, ConnInfo, Focus, Message, Overlay, OverlayKind, State, update};
+use dbc_app::{Conn, ConnInfo, Effect, Focus, Message, Overlay, OverlayKind, State, update};
 
 fn t0() -> Instant {
     Instant::now()
@@ -194,4 +197,120 @@ fn scout_filters_mode_command_out_of_palette() {
     let s = State::new(vec![], App::Scout);
     let items = rank_commands("", &ctx_editor(false), &s);
     assert!(items.iter().all(|i| i.id != CommandId::Mode));
+}
+
+fn open_palette_with(prefill: &str) -> State {
+    let mut s = test_state(true);
+    let _ = update(
+        &mut s,
+        Message::OpenPalette {
+            prefill: prefill.to_owned(),
+        },
+        t0(),
+    );
+    s
+}
+
+#[test]
+fn parses_names_bang_and_quoted_args() {
+    let p = parse_line(r#"export! csv "/tmp/my out.csv""#).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(p.range, None);
+    assert_eq!(p.name, "export");
+    assert!(p.bang);
+    assert_eq!(p.args, vec!["csv", "/tmp/my out.csv"]);
+
+    let p2 = parse_line("  mode   edit ").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(p2.args, vec!["edit"]);
+
+    let p3 = parse_line(r#"open 'a b.sql' "c \"d\".sql""#).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(p3.args, vec!["a b.sql", r#"c "d".sql"#]);
+
+    assert_eq!(parse_line("  "), Err(CmdlineError::Empty));
+    assert_eq!(
+        parse_line(r#"e "unclosed"#),
+        Err(CmdlineError::UnterminatedQuote)
+    );
+    assert_eq!(
+        parse_line(r#"e "trail\"#),
+        Err(CmdlineError::TrailingBackslash)
+    );
+}
+
+#[test]
+fn aliases_dispatch_like_names() {
+    assert!(matches!(
+        dispatch(&parse_line("r").unwrap_or_else(|e| panic!("{e}"))),
+        Ok(Dispatch::App(Message::Run))
+    ));
+    assert!(matches!(
+        dispatch(&parse_line("run").unwrap_or_else(|e| panic!("{e}"))),
+        Ok(Dispatch::App(Message::Run))
+    ));
+    assert!(matches!(
+        dispatch(&parse_line("q").unwrap_or_else(|e| panic!("{e}"))),
+        Ok(Dispatch::App(Message::Tabs(EditorTabsMsg::Close)))
+    ));
+    assert!(matches!(
+        dispatch(&parse_line("qa").unwrap_or_else(|e| panic!("{e}"))),
+        Ok(Dispatch::App(Message::Quit))
+    ));
+    assert!(matches!(
+        dispatch(&parse_line("w").unwrap_or_else(|e| panic!("{e}"))),
+        Ok(Dispatch::App(Message::SaveScript(None)))
+    ));
+}
+
+#[test]
+fn unknown_command_stays_open_with_error() {
+    let mut s = open_palette_with(":frobnicate");
+    let _ = update(&mut s, key("enter"), t0());
+    assert!(matches!(
+        &s.overlay,
+        Overlay::Palette(p) if p.error.as_deref() == Some("unknown command `frobnicate`")
+    ));
+}
+
+#[test]
+fn open_file_effect_and_result() {
+    let mut s = open_palette_with(":e /tmp/q.sql");
+    let fx = update(&mut s, key("enter"), t0());
+    assert_eq!(
+        fx,
+        vec![Effect::OpenFile(Path::new("/tmp/q.sql").to_owned())]
+    );
+    assert!(matches!(s.overlay, Overlay::None));
+
+    let _ = update(
+        &mut s,
+        Message::FileOpened {
+            path: "/tmp/q.sql".into(),
+            text: "SELECT 1".into(),
+        },
+        t0(),
+    );
+    assert_eq!(s.editor.current().buffer.text(), "SELECT 1");
+    assert_eq!(s.editor.current_title(), "q.sql");
+}
+
+#[test]
+fn app_command_rejects_range() {
+    let p = parse_line("1,3run").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(p.range.as_deref(), Some("1,3"));
+    assert_eq!(p.name, "run");
+    assert!(matches!(
+        dispatch(&p),
+        Err(CommandError::Unavailable(msg)) if msg.contains("takes no range")
+    ));
+}
+
+#[test]
+fn save_script_sets_unavailable_status() {
+    let mut s = open_palette_with(":w");
+    let fx = update(&mut s, key("enter"), t0());
+    assert!(fx.is_empty());
+    assert!(matches!(s.overlay, Overlay::None));
+    assert_eq!(
+        s.status.message.as_ref().map(|m| m.text.as_str()),
+        Some("saving scripts is not available yet")
+    );
 }

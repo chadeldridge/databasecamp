@@ -125,6 +125,7 @@ impl Runtime {
                 };
                 let _ = tx.send(msg);
             }
+            Effect::OpenFile(path) => self.open_file(path, &tx).await,
         }
     }
 
@@ -268,6 +269,23 @@ impl Runtime {
         if let Some(msg) = msg {
             let _ = tx.send(msg);
         }
+    }
+
+    async fn open_file(&self, path: std::path::PathBuf, tx: &mpsc::UnboundedSender<Message>) {
+        let read_path = path.clone();
+        let res = tokio::task::spawn_blocking(move || std::fs::read_to_string(&read_path)).await;
+        let msg = match res {
+            Ok(Ok(text)) => Message::FileOpened { path, text },
+            Ok(Err(err)) => Message::FileError {
+                error: format!("{}: {err}", path.display()),
+                path,
+            },
+            Err(err) => Message::FileError {
+                error: format!("{}: {err}", path.display()),
+                path,
+            },
+        };
+        let _ = tx.send(msg);
     }
 }
 
