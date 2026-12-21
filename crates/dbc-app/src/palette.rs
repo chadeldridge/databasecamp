@@ -2,6 +2,7 @@
 
 pub mod cmdline;
 pub mod complete;
+pub mod ex;
 pub mod fuzzy;
 
 use nucleo::pattern::{CaseMatching, Normalization, Pattern};
