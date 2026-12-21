@@ -328,3 +328,156 @@ fn search_matches_highlighted() {
     }
     assert_eq!(matched_rows, 2);
 }
+
+fn find_in_buf(buf: &Buffer, w: u16, h: u16, needle: &str) -> Option<(u16, u16)> {
+    (0..h).find_map(|y| find_in_row(buf, y, w, needle).map(|x| (x, y)))
+}
+
+fn state_with_palette(input: &str, form: palette::PaletteForm) -> State {
+    let mut s = state_for(None);
+    let prefill = if form == palette::PaletteForm::CommandLine {
+        ":"
+    } else {
+        ""
+    };
+    let _ = update(
+        &mut s,
+        Message::OpenPalette {
+            prefill: prefill.to_owned(),
+        },
+        Instant::now(),
+    );
+    let text = if form == palette::PaletteForm::CommandLine {
+        input.strip_prefix(':').unwrap_or(input)
+    } else {
+        input
+    };
+    send_keys(&mut s, &char_keys(text));
+    s
+}
+
+fn state_with_sub_confirm() -> State {
+    let mut s = state_for(None);
+    s.editor.current_mut().buffer = EditBuf::from_text("SELECT a, a FROM t;");
+    let _ = update(
+        &mut s,
+        Message::OpenPalette {
+            prefill: ":s/a/b/gc".to_owned(),
+        },
+        Instant::now(),
+    );
+    send_keys(&mut s, &[Key::plain(KeyCode::Enter)]);
+    s
+}
+
+#[test]
+fn palette_and_substitute_snapshots() {
+    use palette::PaletteForm;
+
+    let fuzzy = state_with_palette("tog", PaletteForm::Fuzzy);
+    insta::assert_snapshot!("palette_fuzzy_snapshot", render(&fuzzy, 80, 24).1);
+
+    let mut err = state_with_palette(":frob", PaletteForm::CommandLine);
+    if let Overlay::Palette(ref mut p) = err.overlay {
+        p.error = Some("unknown command `frob`".to_owned());
+    }
+    insta::assert_snapshot!("palette_cmdline_error_snapshot", render(&err, 80, 24).1);
+
+    let mut comp = state_with_palette(":connect pr", PaletteForm::CommandLine);
+    if let Overlay::Palette(ref mut p) = comp.overlay {
+        p.completions = vec!["prod".to_owned(), "prod-replica".to_owned()];
+    }
+    insta::assert_snapshot!("palette_completion_snapshot", render(&comp, 80, 24).1);
+
+    let sub = state_with_sub_confirm();
+    insta::assert_snapshot!("substitute_confirm_snapshot", render(&sub, 80, 24).1);
+}
+
+#[test]
+fn narrow_terminal_does_not_panic() {
+    let mut info = state_for(None);
+    info.overlay = Overlay::Info {
+        title: "Help".into(),
+        body: "Use Ctrl+Shift+P or Ctrl+P.".into(),
+    };
+    let mut comp = state_with_palette(":connect pr", palette::PaletteForm::CommandLine);
+    if let Overlay::Palette(ref mut p) = comp.overlay {
+        p.completions = vec!["prod".to_owned(), "prod-replica".to_owned()];
+    }
+    for w in [10, 20, 39] {
+        let _ = render(&state_with_palette("x", palette::PaletteForm::Fuzzy), w, 5);
+        let _ = render(&comp, w, 5);
+        let _ = render(&state_with_sub_confirm(), w, 5);
+        let _ = render(&info, w, 5);
+    }
+    let _ = render(&info, 1, 5);
+}
+
+#[test]
+fn palette_colors_and_info_overlay() {
+    let s = state_with_palette("tog", palette::PaletteForm::Fuzzy);
+    let (buf, _) = render(&s, 80, 24);
+    let (bx, by) = find_in_buf(&buf, 80, 24, "┌ Command Palette").expect("palette border");
+    assert_eq!(
+        (buf[(bx, by)].fg, buf[(bx, by)].bg),
+        (Color::Rgb(137, 180, 250), Color::Rgb(24, 24, 37))
+    );
+    let (tx, ty) = find_in_buf(&buf, 80, 24, "toggle-vim").expect("toggle-vim row");
+    assert_eq!(buf[(tx, ty)].bg, Color::Rgb(49, 50, 68));
+    let Overlay::Palette(ref pal) = s.overlay else {
+        panic!("expected palette overlay");
+    };
+    let name_len = pal.items[0].name.chars().count();
+    for &idx in &pal.items[0].match_indices {
+        let i = usize::try_from(idx).expect("u32 fits usize");
+        let off = u16::try_from(if i < name_len { i } else { i + 1 }).expect("col");
+        let cell = &buf[(tx + off, ty)];
+        assert_eq!(
+            (cell.fg, cell.bg),
+            (Color::Rgb(148, 226, 213), Color::Rgb(49, 50, 68))
+        );
+        assert!(cell.modifier.contains(Modifier::BOLD));
+    }
+
+    let (ubuf, uout) = render(
+        &state_with_palette("disconnect", palette::PaletteForm::Fuzzy),
+        80,
+        24,
+    );
+    let (dx, dy) = find_in_buf(&ubuf, 80, 24, "disconnect  —").expect("disconnect row");
+    assert!(uout.contains("requires connection"));
+    assert_eq!(
+        (ubuf[(dx, dy)].fg, ubuf[(dx, dy)].bg),
+        (Color::Rgb(108, 112, 134), Color::Rgb(49, 50, 68))
+    );
+
+    let mut err = state_with_palette(":frob", palette::PaletteForm::CommandLine);
+    if let Overlay::Palette(ref mut p) = err.overlay {
+        p.error = Some("unknown command `frob`".to_owned());
+    }
+    let (ebuf, _) = render(&err, 80, 24);
+    let (ex, ey) = find_in_buf(&ebuf, 80, 24, "unknown command").expect("error text");
+    assert_eq!(ebuf[(ex, ey)].fg, Color::Rgb(243, 139, 168));
+
+    let origin = keymap::Context {
+        focus: Focus::Editor,
+        overlay: OverlayKind::None,
+        vim: None,
+        connected: false,
+    };
+    let p = palette::PaletteState::open("", origin, &state_for(None));
+    let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+    let mut direct = Buffer::empty(area);
+    dbc_tui::panes::palette::render_palette(&p, area, &mut direct);
+    assert!(find_in_buf(&direct, 80, 24, "palette").is_some());
+
+    let mut info = state_for(None);
+    info.overlay = Overlay::Info {
+        title: "Help".into(),
+        body: "Press Ctrl+P to open the command palette.".into(),
+    };
+    let (ibuf, iout) = render(&info, 80, 24);
+    assert!(iout.contains("Help") && iout.contains("Press Ctrl+P to open the command palette."));
+    let (title_x, title_y) = find_in_buf(&ibuf, 80, 24, "Help").expect("title");
+    assert_eq!(ibuf[(title_x, title_y)].bg, Color::Rgb(24, 24, 37));
+}

@@ -4,9 +4,12 @@ pub mod confirm;
 pub mod connections;
 pub mod editor;
 pub mod grid;
+pub mod info;
+pub mod palette;
 pub mod run_choice;
 pub mod schema;
 pub mod status;
+pub mod substitute;
 
 use dbc_app::theme::mocha;
 use ratatui::Frame;
@@ -31,16 +34,28 @@ pub(crate) fn pane_inner(title: &str, foc: bool, f: &mut Frame, area: Rect) -> O
 }
 
 pub(crate) fn modal_inner(title: &str, w: u16, h: u16, f: &mut Frame) -> Option<Rect> {
-    let area = layout::centered_rect(f.area(), w, h);
-    if area.is_empty() {
+    modal_inner_buf(title, w, h, f.area(), f.buffer_mut())
+}
+
+pub(crate) fn modal_inner_buf(
+    title: &str,
+    w: u16,
+    h: u16,
+    area: Rect,
+    buf: &mut ratatui::buffer::Buffer,
+) -> Option<Rect> {
+    use ratatui::widgets::Widget;
+    let rect = layout::centered_rect(area, w, h);
+    if rect.is_empty() {
         return None;
     }
-    f.render_widget(Clear, area);
+    Clear.render(rect, buf);
     let b = Block::bordered()
         .title(title)
-        .border_style(theme::border(true));
-    let inner = b.inner(area);
-    f.render_widget(b.style(theme::OVERLAY), area);
+        .border_style(theme::border(true))
+        .style(theme::OVERLAY);
+    let inner = b.inner(rect);
+    b.render(rect, buf);
     (!inner.is_empty()).then_some(inner)
 }
 

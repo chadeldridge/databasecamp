@@ -5,23 +5,30 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::cursor::{SetCursorStyle, Show};
+use crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    supports_keyboard_enhancement,
 };
 use dbc_app::{State, vim::VimMode};
 
 static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 static PANIC_HOOK_INSTALLED: Once = Once::new();
 
 /// RAII guard entering raw mode and the alternate screen, restoring on [`Drop`].
 #[derive(Debug)]
 pub struct TerminalGuard {
     active: bool,
+    keyboard_enhanced: bool,
 }
 
 impl TerminalGuard {
-    /// Enters terminal raw mode and the alternate screen.
+    /// Enters terminal raw mode and the alternate screen, enabling the kitty keyboard
+    /// protocol when the terminal advertises support.
     ///
     /// # Errors
     ///
@@ -33,7 +40,27 @@ impl TerminalGuard {
             return Err(err.into());
         }
         TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
-        Ok(Self { active: true })
+        let keyboard_enhanced = if matches!(supports_keyboard_enhancement(), Ok(true)) {
+            let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS;
+            let ok = execute!(io::stdout(), PushKeyboardEnhancementFlags(flags)).is_ok();
+            if ok {
+                KEYBOARD_ENHANCED.store(true, Ordering::SeqCst);
+            }
+            ok
+        } else {
+            false
+        };
+        Ok(Self {
+            active: true,
+            keyboard_enhanced,
+        })
+    }
+
+    /// Returns `true` if kitty keyboard enhancement flags were successfully pushed.
+    #[must_use]
+    pub const fn keyboard_enhanced(&self) -> bool {
+        self.keyboard_enhanced
     }
 
     /// Restores the terminal immediately if this guard is still active.
@@ -97,6 +124,9 @@ pub fn set_cursor_style(style: SetCursorStyle) -> io::Result<()> {
 }
 
 fn restore_if_active() {
+    if KEYBOARD_ENHANCED.swap(false, Ordering::SeqCst) {
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+    }
     if TERMINAL_ACTIVE.swap(false, Ordering::SeqCst) {
         let _ = disable_raw_mode();
         let _ = execute!(

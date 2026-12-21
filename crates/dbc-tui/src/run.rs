@@ -27,6 +27,13 @@ use crate::view::view;
 
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const NO_KITTY_HINT: &str = "Ctrl+Shift+P unavailable in this terminal; use Ctrl+P";
+
+fn apply_keyboard_hint(state: &mut State, keyboard_enhanced: bool) {
+    if !keyboard_enhanced && state.status.message.is_none() {
+        state.status.set_info(NO_KITTY_HINT);
+    }
+}
 
 /// Configuration for launching the terminal front end.
 #[derive(Clone, Debug)]
@@ -232,6 +239,7 @@ pub fn run(cfg: AppConfig) -> color_eyre::Result<()> {
 
     terminal::install_panic_hook();
     let mut guard = TerminalGuard::enter()?;
+    apply_keyboard_hint(&mut state, guard.keyboard_enhanced());
 
     #[cfg(debug_assertions)]
     assert!(
@@ -507,5 +515,24 @@ mod tests {
             store.delete(&key),
             Err(StoreError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn keyboard_hint_respects_enhancement_and_existing_status() {
+        let mut s = State::new(Vec::new(), App::Studio);
+        apply_keyboard_hint(&mut s, true);
+        assert!(s.status.message.is_none());
+
+        apply_keyboard_hint(&mut s, false);
+        let msg = s.status.message.as_ref().expect("hint message");
+        assert_eq!(msg.level, Level::Info);
+        assert_eq!(msg.text, NO_KITTY_HINT);
+
+        let mut with_err = State::new(Vec::new(), App::Studio);
+        with_err.status.set_error("settings.toml:1:1: bad");
+        apply_keyboard_hint(&mut with_err, false);
+        let err = with_err.status.message.as_ref().expect("error preserved");
+        assert_eq!(err.level, Level::Error);
+        assert_eq!(err.text, "settings.toml:1:1: bad");
     }
 }

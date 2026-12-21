@@ -31,6 +31,7 @@ impl ContextExpr {
                 "run_choice" => ctx.overlay == OverlayKind::RunChoice,
                 "palette" => ctx.overlay == OverlayKind::Palette,
                 "substitute_confirm" => ctx.overlay == OverlayKind::SubstituteConfirm,
+                "info" => ctx.overlay == OverlayKind::Info,
                 "connected" => ctx.connected,
                 _ => false,
             },
@@ -175,6 +176,7 @@ impl Parser<'_> {
                 | "palette"
                 | "confirm"
                 | "run_choice"
+                | "info"
                 | "connected"
         ) {
             return Err(self.err(format!("unknown context identifier `{name}`")));

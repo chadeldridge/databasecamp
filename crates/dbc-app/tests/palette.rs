@@ -491,3 +491,31 @@ fn tab_on_path_emits_effect_and_applies_reply() {
     let _ = update(&mut s, key("tab"), t0());
     assert_eq!(palette(&s).input, ":e /tmp/sql-a/");
 }
+
+#[test]
+fn info_overlay_context_and_dismiss() {
+    use dbc_app::keymap::parse_context;
+
+    let expr = parse_context("info").unwrap_or_else(|e| panic!("{e}"));
+    let ctx = Context {
+        focus: Focus::Editor,
+        overlay: OverlayKind::Info,
+        vim: None,
+        connected: false,
+    };
+    assert!(expr.matches(&ctx));
+    assert!(!expr.matches(&ctx_editor(false)));
+
+    for dismiss in ["escape", "enter", "q"] {
+        let mut s = test_state(true);
+        s.overlay = Overlay::Info {
+            title: "Help".into(),
+            body: "Summary".into(),
+        };
+        assert_eq!(s.overlay_kind(), OverlayKind::Info);
+        let _ = update(&mut s, key("j"), t0());
+        assert_eq!(s.overlay_kind(), OverlayKind::Info);
+        let _ = update(&mut s, key(dismiss), t0());
+        assert!(matches!(s.overlay, Overlay::None));
+    }
+}

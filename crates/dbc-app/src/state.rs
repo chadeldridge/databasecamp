@@ -46,6 +46,8 @@ pub enum OverlayKind {
     Palette,
     /// Interactive `:s/.../.../c` confirmation prompt.
     SubstituteConfirm,
+    /// Informational modal overlay (for example `:help`).
+    Info,
 }
 
 /// Active modal overlay, if any.
@@ -62,6 +64,13 @@ pub enum Overlay {
     Palette(PaletteState),
     /// Interactive `:s/.../.../c` confirmation prompt.
     SubstituteConfirm(SubstituteConfirmState),
+    /// Informational modal overlay (for example `:help`).
+    Info {
+        /// Overlay box title.
+        title: String,
+        /// Body text displayed inside the overlay.
+        body: String,
+    },
 }
 
 /// State for the access-mode escalation confirmation overlay.
@@ -351,6 +360,7 @@ impl State {
             Overlay::RunChoice(_) => OverlayKind::RunChoice,
             Overlay::Palette(_) => OverlayKind::Palette,
             Overlay::SubstituteConfirm(_) => OverlayKind::SubstituteConfirm,
+            Overlay::Info { .. } => OverlayKind::Info,
         }
     }
 
