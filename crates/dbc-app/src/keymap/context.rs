@@ -29,6 +29,7 @@ impl ContextExpr {
                 }
                 "confirm" => ctx.overlay == OverlayKind::Confirm,
                 "run_choice" => ctx.overlay == OverlayKind::RunChoice,
+                "palette" => ctx.overlay == OverlayKind::Palette,
                 "connected" => ctx.connected,
                 _ => false,
             },
@@ -246,6 +247,9 @@ mod tests {
             );
             assert_eq!(parsed.matches(&c), want, "{expr}");
         }
+        let pal = parse_context("palette").unwrap_or_else(|e| panic!("{e}"));
+        assert!(pal.matches(&ctx(Focus::Editor, OverlayKind::Palette, None, false)));
+        assert!(!pal.matches(&ctx(Focus::Editor, OverlayKind::None, None, false)));
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod input;
 pub mod keymap;
 pub mod message;
 pub mod mode;
+pub mod palette;
 pub mod runtime;
 pub mod schema;
 pub mod state;
