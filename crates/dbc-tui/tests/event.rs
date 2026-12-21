@@ -75,6 +75,19 @@ fn map_key_chords_and_normalization() {
     );
 }
 
+#[test]
+fn ctrl_shift_p_maps_with_and_without_enhancement() {
+    let cs = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+    assert_eq!(
+        map_key(key_ev(CtKeyCode::Char('P'), cs)),
+        Some(Key::parse("ctrl-shift-p").expect("valid key spec"))
+    );
+    assert_eq!(
+        map_key(key_ev(CtKeyCode::Char('p'), KeyModifiers::CONTROL)),
+        Some(Key::parse("ctrl-p").expect("valid key spec"))
+    );
+}
+
 #[derive(Clone)]
 struct FakeDriver {
     connects: Arc<Mutex<Vec<ConnectConfig>>>,

@@ -511,6 +511,14 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
         handle_substitute_confirm_key(state, key);
         return effects;
     }
+    if matches!(state.overlay, Overlay::Info { .. }) {
+        if matches!(key.code, KeyCode::Esc | KeyCode::Enter)
+            || key == Key::plain(KeyCode::Char('q'))
+        {
+            state.overlay = Overlay::None;
+        }
+        return effects;
+    }
     if !state.pending_keys.is_empty() {
         let mut seq = state.pending_keys.clone();
         seq.push(key);
