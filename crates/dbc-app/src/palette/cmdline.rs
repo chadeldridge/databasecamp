@@ -72,12 +72,18 @@ pub fn parse_line(input: &str) -> Result<ParsedLine, CmdlineError> {
     let is_delim_ex = rest
         .strip_prefix("substitute")
         .or_else(|| rest.strip_prefix('s'))
+        .or_else(|| rest.strip_prefix("vglobal"))
+        .or_else(|| rest.strip_prefix("global"))
+        .or_else(|| rest.strip_prefix('g'))
+        .or_else(|| rest.strip_prefix('v'))
         .is_some_and(|after| {
             after
                 .chars()
                 .next()
                 .is_some_and(|c| !c.is_ascii_alphanumeric() && !c.is_ascii_whitespace())
-        });
+        })
+        || rest.starts_with("normal ")
+        || rest.starts_with("norm ");
     let args = if is_delim_ex {
         Vec::new()
     } else {

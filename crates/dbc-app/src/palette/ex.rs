@@ -1,10 +1,14 @@
 //! Ex range parsing, resolution, and line-oriented editor commands.
 
+pub mod global;
 pub mod lines;
+pub mod normal;
 pub mod pattern;
 pub mod range;
 pub mod substitute;
 
+pub use global::GlobalCmd;
+pub use normal::parse_normal_keys;
 pub use pattern::{CaseMode, Pattern, parse_pattern};
 pub use range::{
     Addr, ExCtx, LineRange, RangeSpec, parse_addr, parse_range, resolve, resolve_dest,
@@ -13,6 +17,7 @@ pub use range::{
 pub use substitute::{SubstituteCmd, SubstituteConfirmState};
 
 use crate::editor::Buffer;
+use crate::input::Key;
 use crate::vim::VimState;
 
 /// A resolved ex command ready to apply to the active editor buffer.
@@ -44,6 +49,11 @@ pub enum ExCommand {
     },
     NoHighlight,
     Substitute(SubstituteCmd),
+    Global(GlobalCmd),
+    Normal {
+        range: LineRange,
+        keys: Vec<Key>,
+    },
 }
 
 /// Informational outcome returned when an ex command succeeds.
@@ -112,7 +122,7 @@ pub fn parse_command_with_opts(
         .find(|c: char| !c.is_ascii_alphabetic())
         .unwrap_or(rest.len());
     let (verb, tail) = (&rest[..end], &rest[end..]);
-    let default = if matches!(verb, "sort" | "sor") {
+    let default = if matches!(verb, "sort" | "sor" | "g" | "global" | "v" | "vglobal") {
         LineRange {
             start: 0,
             end: ctx.len_lines.saturating_sub(1),
@@ -161,6 +171,16 @@ pub fn parse_command_with_opts(
                 },
                 sw,
             ))
+        }
+        "g" | "global" | "v" | "vglobal" => {
+            let (r, sw) = resolve_it(range)?;
+            let g = global::parse_global(rest, r, ctx, smartcase, last_search)?;
+            Ok((ExCommand::Global(g), sw))
+        }
+        "normal" | "norm" => {
+            let (r, sw) = resolve_it(range)?;
+            let keys = normal::parse_normal_keys(tail.trim_start())?;
+            Ok((ExCommand::Normal { range: r, keys }, sw))
         }
         "s" | "substitute" => {
             let (r, sw) = resolve_it(range)?;
@@ -221,6 +241,10 @@ pub fn apply(
                 message: Some(substitute::format_outcome(sub, count, lines)),
             })
         }
+        ExCommand::Normal { .. } => Err(ExError::NeedsVim("normal")),
+        ExCommand::Global(_) => Err(ExError::Syntax(
+            "`:global` requires editor state".to_owned(),
+        )),
     }
 }
 
