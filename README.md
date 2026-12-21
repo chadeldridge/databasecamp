@@ -63,15 +63,23 @@ dbc [--profiles <PATH>] [--settings <PATH>] [--keymap <PATH>] [CONNECTION]
 ```
 
 - `--profiles <PATH>` — override the path to `connections.toml`.
-- `--settings <PATH>` — override the path to `settings.toml` (wired in Phase 2d).
-- `--keymap <PATH>` — override the path to `keymap.toml` (wired in Phase 2d).
+- `--settings <PATH>` — override the path to `settings.toml`.
+- `--keymap <PATH>` — override the path to `keymap.toml`.
 - `[CONNECTION]` — connect to the named profile automatically on startup.
+
+Documentation for the palette, configuration, and key bindings:
+
+- [docs/palette.md](docs/palette.md) — command palette, registered commands, ex commands, pattern subset, `:set` options, and CSV export.
+- [docs/settings.md](docs/settings.md) — `settings.toml` reference, defaults, ranges, and persistence behavior.
+- [docs/keymap.md](docs/keymap.md) — `keymap.toml` format, context expressions, key syntax, examples, and terminal caveats.
 
 Logs are written only to `dbc.log` in the platform state/data directory (`~/.local/state/dbc/dbc.log` on Linux, `~/Library/Application Support/dbc/dbc.log` on macOS) and never to the terminal; set `DBC_LOG` to adjust the filter (default `info`). Access modes are an application safeguard, not a database permission.
 
 ### Default Key Bindings
 
 | Context | Key | Action |
+|---|---|---|
+| Global | `Ctrl+Shift+P` / `Ctrl+P` | Open the command palette |
 |---|---|---|
 | Global | `F5` | Run whole editor buffer |
 | Global | `Ctrl+Enter` | Run selection or statement at cursor (prompts when multiple statements exist) |
@@ -99,7 +107,7 @@ Vim modal editing is enabled by default in the SQL editor (`NORMAL`, `INSERT`, `
 
 - **Editor (Tier 1 scope):** counts and motions (`h`/`j`/`k`/`l`, `w`/`b`/`e`/`ge`, `W`/`B`/`E`, `0`/`^`/`$`, `gg`/`G`, `f`/`F`/`t`/`T`/`;`/`,`, `%`, `{`/`}`), text objects (`iw`/`aw`, quotes, brackets/parens/braces), operators (`d`, `c`, `y`, `>`, `<`, `gu`/`gU`/`~`, `r`, `J`, `p`/`P`), named/numbered/black-hole/clipboard registers (`"`), dot repeat (`.`), visual modes (`v`, `V`, `Ctrl+v`), undo/redo (`u`, `Ctrl+r`), and in-buffer search (`/`/`?`, `n`/`N`, `*`/`#`, `Ctrl+f`).
 - **Non-editor panes:** Connections, Schema, and Grid support Vim-style `j`/`k`, `gg`/`G`, `Ctrl+d`/`Ctrl+u`, `/` and `Ctrl+f` search with `n`/`N`; Grid also supports `h`/`l`/`w`/`b`/`0`/`$`, `v` block selection, and `y`/`yy` yank.
-- **Disabling Vim mode:** set `vim_mode = false` in your config (`settings.toml`, wired in Phase 2d) to use the non-modal editor bindings above.
+- **Disabling Vim mode:** set `vim_mode = false` in [`settings.toml`](docs/settings.md) or run `:set novim_mode` / `toggle-vim` to use the non-modal editor bindings above.
 
 ## Building
 
