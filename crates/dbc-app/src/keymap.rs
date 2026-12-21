@@ -1,8 +1,14 @@
 //! Context-aware keymap resolution, provisional command mapping, and non-modal editor keys.
 
+pub mod context;
+pub mod keys;
+
 use std::time::Duration;
 
 use datagear::AccessMode;
+
+pub use context::{ContextExpr, parse_context};
+pub use keys::{KeymapError, parse_keys};
 
 use crate::editor::{EditorMsg, EditorTabsMsg, Motion};
 use crate::grid::GridMotion;
