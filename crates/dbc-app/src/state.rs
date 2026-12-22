@@ -15,6 +15,7 @@ use crate::mode::{StatusView, confirm_prompt, mode_badge};
 use crate::palette::PaletteState;
 use crate::palette::ex::SubstituteConfirmState;
 pub use crate::schema::SchemaState;
+pub use crate::scripts::ScriptsState;
 use crate::settings::Settings;
 use crate::vim::{VimOptions, VimState};
 
@@ -280,6 +281,8 @@ pub struct State {
     pub config_errors: Vec<String>,
     /// Active `/` or `Ctrl+f` search prompt and match list for Connections, Schema, or Grid.
     pub pane_search: Option<PaneSearch>,
+    /// Loaded saved-script libraries and effective approvals.
+    pub scripts: ScriptsState,
 }
 
 impl State {
@@ -311,6 +314,7 @@ impl State {
             settings,
             config_errors: Vec::new(),
             pane_search: None,
+            scripts: ScriptsState::default(),
         }
     }
 

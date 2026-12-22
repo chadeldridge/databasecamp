@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use datagear::{AccessMode, SchemaTree};
+use datapack::script::LoadedLibrary;
 use datapack::session::RunOutcome;
 
 use crate::editor::{EditorMsg, EditorTabsMsg};
@@ -264,4 +265,6 @@ pub enum Message {
     RunChoiceCancel,
     /// Apply a resolved ex command to the active editor buffer inside one undo group.
     Ex(ExCommand),
+    /// Runtime result: script libraries scanned and loaded from disk.
+    LibrariesLoaded(Vec<LoadedLibrary>),
 }

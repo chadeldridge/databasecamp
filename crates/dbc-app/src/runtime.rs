@@ -5,7 +5,7 @@ pub mod clipboard;
 pub use clipboard::{Clipboard, ClipboardError, MemoryClipboard, SystemClipboard};
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -13,13 +13,16 @@ use std::time::{Duration, Instant};
 use datagear::{AccessMode, Canceller, Dialect, ExecOpts};
 use datapack::config::ConnectionProfile;
 use datapack::guard::App;
+use datapack::script::{
+    LoadedLibrary, TrustStore, library_refs, load_library, personal_library_dir,
+};
 use datapack::session::{Session, SessionContext};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use crate::effect::Effect;
 use crate::message::{Message, ModeChangeReason};
-use crate::settings::{Settings, default_settings_path, render_settings};
+use crate::settings::{Settings, default_settings_path, parse_settings, render_settings};
 use crate::state::ConnInfo;
 
 const NOT_CONNECTED: &str = "not connected";
@@ -147,6 +150,7 @@ impl Runtime {
             } => self.write_export(path, contents, overwrite, &tx).await,
             Effect::CompletePath { prefix } => complete_path(prefix, &tx).await,
             Effect::SaveSettings(settings) => self.save_settings(settings).await,
+            Effect::LoadLibraries => self.load_libraries(&tx).await,
         }
     }
 
@@ -365,6 +369,80 @@ impl Runtime {
             Ok(Ok(())) => {}
             Ok(Err(err)) => tracing::warn!(error = %err, "failed to save settings.toml"),
             Err(err) => tracing::warn!(error = %err, "settings save task failed"),
+        }
+    }
+
+    async fn load_libraries(&self, tx: &mpsc::UnboundedSender<Message>) {
+        let settings_path = self.settings_path.clone();
+        let res =
+            tokio::task::spawn_blocking(move || load_all_libraries(settings_path.as_deref())).await;
+        match res {
+            Ok((libs, warning)) => {
+                if let Some(msg) = warning {
+                    let _ = tx.send(Message::SetStatus(msg));
+                }
+                let _ = tx.send(Message::LibrariesLoaded(libs));
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "script library load task failed");
+                let _ = tx.send(Message::SetStatus(format!(
+                    "failed to load script libraries: {err}"
+                )));
+                let _ = tx.send(Message::LibrariesLoaded(Vec::new()));
+            }
+        }
+    }
+}
+
+fn load_all_libraries(settings_path: Option<&Path>) -> (Vec<LoadedLibrary>, Option<String>) {
+    let personal_dir = personal_library_dir();
+    let shared_dirs = load_shared_library_dirs(settings_path);
+    let refs = library_refs(personal_dir.as_deref(), &shared_dirs);
+
+    let (store, warning) = match TrustStore::default_path() {
+        Some(trust_path) => match TrustStore::open(&trust_path, personal_dir.as_deref()) {
+            Ok(store) => (store, None),
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to open trust store; treating libraries as untrusted");
+                let warning = format!(
+                    "could not open trust store ({err}); script libraries treated as untrusted"
+                );
+                (TrustStore::empty(&trust_path, None), Some(warning))
+            }
+        },
+        None => (TrustStore::empty(Path::new(""), None), None),
+    };
+    let libs = refs.iter().map(|lib| load_library(lib, &store)).collect();
+    (libs, warning)
+}
+
+fn load_shared_library_dirs(settings_path: Option<&Path>) -> Vec<PathBuf> {
+    let Some(path) = settings_path else {
+        return Vec::new();
+    };
+    let label = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("settings.toml");
+    let src = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "failed to read settings.toml for script libraries");
+            return Vec::new();
+        }
+    };
+    match parse_settings(&src, label) {
+        Ok(settings) => {
+            let dir = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            settings.library_dirs(dir)
+        }
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "failed to parse settings.toml for script libraries");
+            Vec::new()
         }
     }
 }

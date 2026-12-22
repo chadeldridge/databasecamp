@@ -50,7 +50,11 @@ fn started_with_initial_connection_emits_connect() {
             profile: "prod".to_owned()
         }
     );
-    assert_eq!(effects, vec![Effect::Connect { profile: prod }]);
+    assert!(state.scripts.loading);
+    assert_eq!(
+        effects,
+        vec![Effect::LoadLibraries, Effect::Connect { profile: prod }]
+    );
 }
 
 #[test]

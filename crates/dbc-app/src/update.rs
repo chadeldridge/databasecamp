@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use datagear::sql::{StatementSpan, split_spans};
 use datagear::{AccessMode, ExecOpts};
 use datapack::guard::App;
+use datapack::script::all_effective_approvals;
 
 use crate::command;
 use crate::editor::{EditorMsg, TabOrigin};
@@ -34,13 +35,8 @@ const CLIPBOARD_UNAVAILABLE_MSG: &str = "clipboard unavailable; used the unnamed
 #[must_use]
 pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
     match msg {
-        Message::Started => {
-            if let Some(name) = state.initial_connection.clone() {
-                connect_profile(state, &name)
-            } else {
-                Vec::new()
-            }
-        }
+        Message::Started => handle_started(state),
+        Message::LibrariesLoaded(libs) => handle_libraries_loaded(state, libs),
         Message::Quit => {
             state.quit = true;
             if matches!(state.run, RunState::Running { .. }) {
@@ -133,6 +129,25 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::ReplayVimKeys(keys) => replay_vim_keys(state, keys, now),
         Message::Ex(cmd) => handle_ex(state, &cmd, now),
     }
+}
+
+fn handle_started(state: &mut State) -> Vec<Effect> {
+    state.scripts.loading = true;
+    let mut effects = vec![Effect::LoadLibraries];
+    if let Some(name) = state.initial_connection.clone() {
+        effects.extend(connect_profile(state, &name));
+    }
+    effects
+}
+
+fn handle_libraries_loaded(
+    state: &mut State,
+    libs: Vec<datapack::script::LoadedLibrary>,
+) -> Vec<Effect> {
+    state.scripts.approvals = all_effective_approvals(&libs);
+    state.scripts.libraries = libs;
+    state.scripts.loading = false;
+    Vec::new()
 }
 
 fn handle_ex(state: &mut State, cmd: &ExCommand, now: Instant) -> Vec<Effect> {

@@ -67,4 +67,6 @@ pub enum Effect {
     },
     /// Persist updated settings atomically to `settings.toml`.
     SaveSettings(Settings),
+    /// Scan and load personal and shared saved-script libraries from disk.
+    LoadLibraries,
 }
