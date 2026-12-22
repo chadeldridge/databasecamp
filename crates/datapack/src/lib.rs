@@ -8,6 +8,8 @@
 //! - [`guard`]: statement authorization against the current access mode, the
 //!   mode state machine (ceiling, escalation, idle revert), and planning of
 //!   approved runs.
+//! - [`history`]: append-only JSON Lines query history with secret redaction
+//!   and size-based rotation.
 //! - [`paths`]: platform-appropriate configuration, data, and runtime paths.
 //! - [`registry`]: registry of database [`Driver`](datagear::Driver)s keyed by id.
 //! - [`script`]: saved script files with `{{name}}` variable declarations, script
@@ -38,6 +40,7 @@
 pub mod config;
 pub mod credential;
 pub mod guard;
+pub mod history;
 pub mod paths;
 pub mod registry;
 pub mod script;

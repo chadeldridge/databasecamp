@@ -19,6 +19,7 @@ name = "datapack"
 async-trait.workspace = true
 datagear = { workspace = true, features = ["serde"] }
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
 directories.workspace = true
