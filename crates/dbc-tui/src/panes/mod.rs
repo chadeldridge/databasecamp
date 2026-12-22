@@ -12,6 +12,7 @@ pub mod scripts;
 pub mod status;
 pub mod substitute;
 pub mod trust;
+pub mod varform;
 
 use dbc_app::theme::mocha;
 use ratatui::Frame;

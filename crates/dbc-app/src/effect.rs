@@ -1,16 +1,18 @@
 //! Side effects emitted by [`update`](crate::update()) and executed by the runtime.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use datagear::{AccessMode, ExecOpts};
 use datapack::config::ConnectionProfile;
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::message::PasteSpec;
 use crate::settings::Settings;
 
 /// Impure operations requested by the pure state machine.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum Effect {
     /// Open a database session for `profile`.
@@ -81,4 +83,39 @@ pub enum Effect {
         /// Library directory or exact stored path to remove from the trust store.
         lib_dir: PathBuf,
     },
+    /// Execute a saved script from disk with validated variable inputs.
+    RunScript {
+        script_id: String,
+        path: PathBuf,
+        inputs: BTreeMap<String, SecretString>,
+        opts: ExecOpts,
+    },
+}
+
+impl PartialEq for Effect {
+    #[rustfmt::skip]
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Connect { profile: a }, Self::Connect { profile: b }) => a == b,
+            (Self::Disconnect, Self::Disconnect) | (Self::Cancel, Self::Cancel)
+            | (Self::LoadSchema, Self::LoadSchema) | (Self::Tick, Self::Tick)
+            | (Self::Quit, Self::Quit) | (Self::LoadLibraries, Self::LoadLibraries) => true,
+            (Self::RunAdhoc { text: a, opts: ao }, Self::RunAdhoc { text: b, opts: bo }) => a == b && ao == bo,
+            (Self::SwitchMode { to: a }, Self::SwitchMode { to: b }) => a == b,
+            (Self::SetIdleRevert(a), Self::SetIdleRevert(b)) => a == b,
+            (Self::ClipboardSet(a), Self::ClipboardSet(b))
+            | (Self::CompletePath { prefix: a }, Self::CompletePath { prefix: b }) => a == b,
+            (Self::ClipboardGet { paste: a }, Self::ClipboardGet { paste: b }) => a == b,
+            (Self::OpenFile(a), Self::OpenFile(b))
+            | (Self::Untrust { lib_dir: a }, Self::Untrust { lib_dir: b }) => a == b,
+            (Self::WriteExport { path: ap, contents: ac, overwrite: ao }, Self::WriteExport { path: bp, contents: bc, overwrite: bo }) => ap == bp && ac == bc && ao == bo,
+            (Self::SaveSettings(a), Self::SaveSettings(b)) => a == b,
+            (Self::Trust { lib_dir: ad, approvals_src: asrc }, Self::Trust { lib_dir: bd, approvals_src: bsrc }) => ad == bd && asrc == bsrc,
+            (Self::RunScript { script_id: ai, path: ap, inputs: ain, opts: ao }, Self::RunScript { script_id: bi, path: bp, inputs: bin, opts: bo }) => {
+                ai == bi && ap == bp && ao == bo && ain.len() == bin.len()
+                    && ain.iter().zip(bin).all(|((ak, av), (bk, bv))| ak == bk && av.expose_secret() == bv.expose_secret())
+            }
+            _ => false,
+        }
+    }
 }

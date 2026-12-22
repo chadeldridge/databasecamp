@@ -24,6 +24,7 @@ unicode-segmentation.workspace = true
 unicode-width.workspace = true
 tracing.workspace = true
 secrecy.workspace = true
+zeroize.workspace = true
 thiserror.workspace = true
 arboard.workspace = true
 nucleo.workspace = true

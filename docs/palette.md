@@ -76,6 +76,7 @@ Global chords (`ctrl-shift-p`, `ctrl-p`, `f5`, `ctrl-enter`, `f6`, `f8`, `alt-d`
 | `pane-search-prev` | — | Always | — | `(connections \|\| tree \|\| grid) && vim_mode != off`: `N` | Jump to the previous pane search match |
 | `scripts` | — | Always | — | — | Browse and search saved scripts |
 | `reload-scripts` | — | Always | — | — | Reload saved script libraries from disk |
+| `run-script` | — | Always | `[script]` | — | Run a saved script |
 | `trust-library` | — | Always | `<label>` | — | Review and trust a script library |
 | `untrust-library` | — | Always | `<target>` | — | Remove trust for a script library by label or path |
 

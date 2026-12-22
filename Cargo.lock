@@ -1405,6 +1405,7 @@ dependencies = [
  "tracing",
  "unicode-segmentation",
  "unicode-width",
+ "zeroize",
 ]
 
 [[package]]

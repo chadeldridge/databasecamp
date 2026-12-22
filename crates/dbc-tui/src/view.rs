@@ -50,6 +50,7 @@ pub fn view(state: &State, frame: &mut Frame, now: Instant) {
                 Overlay::Info { title, body } => panes::info::render(title, body, frame),
                 Overlay::ScriptBrowser(b) => panes::scripts::render(state, b, frame),
                 Overlay::Trust(t) => panes::trust::render(t, frame),
+                Overlay::VarForm(v) => panes::varform::render(v, frame),
                 Overlay::None => {}
             }
         }
