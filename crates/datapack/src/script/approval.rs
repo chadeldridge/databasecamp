@@ -7,7 +7,7 @@ use super::{Fingerprint, ScriptError};
 use crate::config::{ConnectionProfile, locate_error};
 
 /// One approval of an exact script body.
-#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Approval {
     /// The script's path; informational, matching is by fingerprint.
@@ -35,7 +35,7 @@ pub struct Approval {
 }
 
 /// The contents of an `approvals.toml` file.
-#[derive(Deserialize, Serialize, Clone, PartialEq, Default, Debug)]
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, Default, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalsFile {
     /// The `[[approval]]` entries, in file order.

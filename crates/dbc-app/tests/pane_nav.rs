@@ -31,6 +31,7 @@ fn profile(name: &str) -> ConnectionProfile {
         credential: CredentialRef::None,
         mode_credentials: BTreeMap::new(),
         ssh: None,
+        history: true,
     }
 }
 

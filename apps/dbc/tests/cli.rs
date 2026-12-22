@@ -143,6 +143,7 @@ fn secret_profile(driver: &str) -> ConnectionProfile {
         db_guard: true,
         tls: TlsMode::VerifyFull,
         ssh: None,
+        history: true,
     }
 }
 

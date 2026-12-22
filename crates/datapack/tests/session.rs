@@ -36,6 +36,7 @@ fn profile(db_guard: bool) -> ConnectionProfile {
         credential: CredentialRef::Keyring { key: "k1".into() },
         mode_credentials: BTreeMap::default(),
         ssh: None,
+        history: true,
     }
 }
 

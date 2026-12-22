@@ -335,6 +335,7 @@ fn profile_named(name: &str) -> ConnectionProfile {
         credential: CredentialRef::None,
         mode_credentials: std::collections::BTreeMap::new(),
         ssh: None,
+        history: true,
     }
 }
 

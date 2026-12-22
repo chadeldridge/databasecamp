@@ -68,6 +68,9 @@ pub struct ConnectionProfile {
     /// Optional SSH tunnel configuration.
     #[serde(default)]
     pub ssh: Option<SshConfig>,
+    /// Whether queries run on this connection are recorded in local history.
+    #[serde(default = "yes")]
+    pub history: bool,
 }
 
 /// SSH bastion tunnel configuration for reaching the database host.
