@@ -7,11 +7,11 @@
 //! protection against a local user who can edit the trust file.
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::atomic::write_atomic;
 use super::fingerprint::sha256_text;
 use super::{ApprovalsFile, ScriptError, parse_approvals};
 use crate::config::locate_error;
@@ -216,52 +216,8 @@ impl TrustStore {
         };
         let text = toml::to_string_pretty(&file)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-        write_private(&self.path, text.as_bytes())
+        write_atomic(&self.path, text.as_bytes(), Some(0o600))
     }
-}
-
-/// Atomically replaces `path` with `bytes`, mode 0600, creating the parent
-/// directory 0700. Mirrors the vault's write (kept separate: the vault's is
-/// tied to its error type and no-clobber option).
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    if !parent.exists() {
-        create_private_dir(parent)?;
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    set_private_mode(tmp.as_file())?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)
-}
-
-#[cfg(unix)]
-fn set_private_mode(file: &std::fs::File) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn set_private_mode(_file: &std::fs::File) -> std::io::Result<()> {
-    Ok(())
 }
 
 /// The approvals that may be used given a library's trust `state`: all of
