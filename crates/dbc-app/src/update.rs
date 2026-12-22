@@ -1,6 +1,7 @@
 //! Pure TEA state transition function.
 
 use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use datagear::sql::{StatementSpan, split_spans};
@@ -46,7 +47,9 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::TrustFailed(_)
         | Message::RunScript(_)
         | Message::ScriptRunFinished { .. }
-        | Message::ScriptRunFailed { .. } => handle_scripts_msg(state, msg, now),
+        | Message::ScriptRunFailed { .. }
+        | Message::ScriptSaved { .. }
+        | Message::ScriptSaveFailed { .. } => handle_scripts_msg(state, msg, now),
         Message::Quit => {
             state.quit = true;
             if matches!(state.run, RunState::Running { .. }) {
@@ -188,6 +191,15 @@ fn handle_scripts_msg(state: &mut State, msg: Message, now: Instant) -> Vec<Effe
             state.status.set_error(error);
             Vec::new()
         }
+        Message::ScriptSaved { id, .. } => {
+            state.status.set_info(format!("saved {id}"));
+            state.scripts.loading = true;
+            vec![Effect::LoadLibraries]
+        }
+        Message::ScriptSaveFailed { error, .. } => {
+            state.status.set_error(error);
+            Vec::new()
+        }
         _ => Vec::new(),
     }
 }
@@ -257,10 +269,7 @@ fn handle_file_or_stub_msg(state: &mut State, msg: Message) -> Vec<Effect> {
             handle_path_completions(state, &prefix, entries);
             Vec::new()
         }
-        Message::SaveScript(_) => {
-            state.status.set_info("saving scripts is not available yet");
-            Vec::new()
-        }
+        Message::SaveScript(arg) => handle_save_script(state, arg.as_deref()),
         Message::Help(topic) => {
             let (title, body) = help_overlay(topic.as_deref());
             state.overlay = Overlay::Info { title, body };
@@ -268,6 +277,88 @@ fn handle_file_or_stub_msg(state: &mut State, msg: Message) -> Vec<Effect> {
         }
         _ => Vec::new(),
     }
+}
+
+fn handle_save_script(state: &mut State, arg: Option<&str>) -> Vec<Effect> {
+    const NEEDS_NAME: &str = "save-script needs a name, e.g. :w personal/report.sql";
+    let tab = &state.editor.tabs[state.editor.active];
+    let tab_id = tab.id;
+    let text = tab.editor.buffer.text();
+
+    let target = match arg.map(str::trim).filter(|s| !s.is_empty()) {
+        None => match &tab.origin {
+            TabOrigin::Script { id, path, .. } => resolve_script_tab_target(state, id, path),
+            TabOrigin::Scratch | TabOrigin::File(_) => Err(NEEDS_NAME.to_owned()),
+        },
+        Some(raw) => resolve_named_script_target(state, raw, NEEDS_NAME),
+    };
+
+    match target {
+        Ok((lib_dir, rel)) => vec![Effect::SaveScript {
+            lib_dir,
+            rel,
+            text,
+            tab: tab_id,
+        }],
+        Err(err) => {
+            state.status.set_error(err);
+            Vec::new()
+        }
+    }
+}
+
+fn resolve_script_tab_target(
+    state: &State,
+    id: &str,
+    path: &Path,
+) -> Result<(PathBuf, PathBuf), String> {
+    if let Some((lib, script)) = state.scripts.find(id) {
+        let rel = script
+            .path
+            .strip_prefix(&lib.lib.dir)
+            .or_else(|_| path.strip_prefix(&lib.lib.dir))
+            .map_or_else(
+                |_| {
+                    let stem = id.split_once('/').map_or(id, |(_, rest)| rest);
+                    PathBuf::from(format!("{stem}.sql"))
+                },
+                Path::to_path_buf,
+            );
+        return Ok((lib.lib.dir.clone(), rel));
+    }
+    for lib in &state.scripts.libraries {
+        if let Ok(rel) = path.strip_prefix(&lib.lib.dir) {
+            return Ok((lib.lib.dir.clone(), rel.to_path_buf()));
+        }
+    }
+    Err(format!("library for `{id}` is not loaded"))
+}
+
+fn resolve_named_script_target(
+    state: &State,
+    raw: &str,
+    usage: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    let Some((label, rel_raw)) = raw.split_once('/') else {
+        return Err(usage.to_owned());
+    };
+    if label.is_empty() || rel_raw.is_empty() || rel_raw.ends_with('/') {
+        return Err(usage.to_owned());
+    }
+    let Some(lib) = state
+        .scripts
+        .libraries
+        .iter()
+        .find(|l| l.lib.label == label)
+    else {
+        return Err(format!("unknown library `{label}`"));
+    };
+    let rel = if Path::new(rel_raw).extension() == Some(OsStr::new("sql")) {
+        PathBuf::from(rel_raw)
+    } else {
+        PathBuf::from(format!("{rel_raw}.sql"))
+    };
+    Ok((lib.lib.dir.clone(), rel))
 }
 
 fn help_overlay(topic: Option<&str>) -> (String, String) {

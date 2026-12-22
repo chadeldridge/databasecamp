@@ -37,7 +37,7 @@ Global chords (`ctrl-shift-p`, `ctrl-p`, `f5`, `ctrl-enter`, `f6`, `f8`, `alt-d`
 | `select-tab` | — | Editor | `<index>` (0-based) | — | Select an editor tab by 0-based index |
 | `select-last-tab` | — | Editor | — | `editor`: `alt-9` | Select the last editor tab |
 | `quit` | `qa` | Always | — | `ctrl-q` | Quit the application |
-| `save-script` | `w` | Always | `[path]` | `ctrl-s` | Save the active editor script (not yet implemented) |
+| `save-script` | `w` | Always | `[path]` (`scout: false`) | `ctrl-s` | Save the active editor script to a library |
 | `open` | `e` | Always | `<path>` | `ctrl-o` | Open a SQL file in a new tab |
 | `set` | — | Always | `[expr]` | — | View or change application settings |
 | `help` | — | Always | `[topic]` | — | Show help for commands and options (`patterns`, `export`) |

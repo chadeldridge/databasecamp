@@ -239,7 +239,7 @@ pub static REGISTRY: &[CommandSpec] = {
         cmd(I::SelectTab, "select-tab", &[], "Select an editor tab by 0-based index", Editor, ARG_TAB, false, &[], true),
         cmd(I::SelectLastTab, "select-last-tab", &[], "Select the last editor tab", Editor, &[], false, &[("editor", "alt-9")], true),
         cmd(I::Quit, "quit", &["qa"], "Quit the application", Always, &[], false, &[(GLOBAL_CTX, "ctrl-q")], true),
-        cmd(I::SaveScript, "save-script", &["w"], "Save the active editor script", Always, ARG_OPT_PATH, false, &[(GLOBAL_CTX, "ctrl-s")], true),
+        cmd(I::SaveScript, "save-script", &["w"], "Save the active editor script", Always, ARG_OPT_PATH, false, &[(GLOBAL_CTX, "ctrl-s")], false),
         cmd(I::OpenFile, "open", &["e"], "Open a SQL file in a new tab", Always, ARG_PATH, false, &[(GLOBAL_CTX, "ctrl-o")], true),
         cmd(I::Set, "set", &[], "View or change application settings", Always, ARG_SET, false, &[], true),
         cmd(I::Help, "help", &[], "Show help for commands and options", Always, ARG_HELP, false, &[], true),

@@ -7,7 +7,7 @@ use datagear::{AccessMode, SchemaTree};
 use datapack::script::LoadedLibrary;
 use datapack::session::RunOutcome;
 
-use crate::editor::{EditorMsg, EditorTabsMsg};
+use crate::editor::{EditorMsg, EditorTabsMsg, TabId};
 use crate::grid::GridMotion;
 use crate::input::Key;
 use crate::palette::ex::ExCommand;
@@ -286,4 +286,8 @@ pub enum Message {
     },
     /// Runtime result: saved script execution failed or was denied.
     ScriptRunFailed { script_id: String, error: String },
+    /// Runtime result: saved script was written to disk.
+    ScriptSaved { tab: TabId, id: String },
+    /// Runtime result: saving a script failed.
+    ScriptSaveFailed { tab: TabId, error: String },
 }

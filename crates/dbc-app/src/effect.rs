@@ -8,6 +8,7 @@ use datagear::{AccessMode, ExecOpts};
 use datapack::config::ConnectionProfile;
 use secrecy::{ExposeSecret, SecretString};
 
+use crate::editor::TabId;
 use crate::message::PasteSpec;
 use crate::settings::Settings;
 
@@ -90,6 +91,17 @@ pub enum Effect {
         inputs: BTreeMap<String, SecretString>,
         opts: ExecOpts,
     },
+    /// Save an editor tab's text into a script library on disk.
+    SaveScript {
+        /// Root directory of the target script library.
+        lib_dir: PathBuf,
+        /// Relative `.sql` path inside `lib_dir`.
+        rel: PathBuf,
+        /// Buffer text to write.
+        text: String,
+        /// Editor tab being saved.
+        tab: TabId,
+    },
 }
 
 impl PartialEq for Effect {
@@ -115,6 +127,7 @@ impl PartialEq for Effect {
                 ai == bi && ap == bp && ao == bo && ain.len() == bin.len()
                     && ain.iter().zip(bin).all(|((ak, av), (bk, bv))| ak == bk && av.expose_secret() == bv.expose_secret())
             }
+            (Self::SaveScript { lib_dir: al, rel: ar, text: at, tab: atab }, Self::SaveScript { lib_dir: bl, rel: br, text: bt, tab: btab }) => al == bl && ar == br && at == bt && atab == btab,
             _ => false,
         }
     }
