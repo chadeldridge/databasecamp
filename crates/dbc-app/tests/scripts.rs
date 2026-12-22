@@ -6,8 +6,9 @@ use datapack::script::{
     LibraryKind, LibraryRef, LibraryScript, LoadedLibrary, TrustState, parse_approvals,
     parse_script,
 };
+use dbc_app::input::{Key, KeyCode, Modifiers};
 use dbc_app::settings::{ScriptSettings, Settings};
-use dbc_app::{Effect, Message, State, update};
+use dbc_app::{Effect, Level, Message, Overlay, OverlayKind, RunState, State, update};
 
 fn sample_approval_toml() -> &'static str {
     r#"
@@ -280,4 +281,140 @@ fn reload_scripts_emits_load_libraries() {
     assert!(s.scripts.loading);
     assert!(command::spec(CommandId::Scripts).scout);
     assert!(command::spec(CommandId::ReloadScripts).scout);
+    assert!(command::spec(CommandId::RunScript).scout);
+}
+
+fn send(s: &mut State, msg: Message) -> Vec<Effect> {
+    update(s, msg, Instant::now())
+}
+
+fn type_str(s: &mut State, text: &str) {
+    for c in text.chars() {
+        assert!(send(s, Message::Key(Key::plain(KeyCode::Char(c)))).is_empty());
+    }
+}
+
+fn open_form(id: &str, sql: &str) -> State {
+    let mut s = State::new(vec![], App::Studio);
+    let lib = ok_lib("personal", id, sql, None);
+    let _ = send(&mut s, Message::LibrariesLoaded(vec![lib]));
+    assert!(send(&mut s, Message::RunScript(Some(id.into()))).is_empty());
+    s
+}
+
+#[test]
+fn form_validates_before_run() {
+    let sql = "-- dbc:script\n-- name = \"n\"\n-- [vars.N]\n-- type = \"integer\"\nSELECT {{N}};\n";
+    let mut s = open_form("personal/num", sql);
+    assert_eq!(s.overlay_kind(), OverlayKind::VarForm);
+    type_str(&mut s, "12x");
+    assert!(send(&mut s, Message::Key(Key::plain(KeyCode::Enter))).is_empty());
+    let want = Some("the value for variable N is not a valid Integer");
+    let Overlay::VarForm(f) = &s.overlay else {
+        panic!("VarForm")
+    };
+    assert_eq!((f.focus, f.fields[0].error.as_deref()), (0, want));
+}
+
+#[test]
+fn default_applies_when_field_untouched() {
+    use datagear::template::{ParamValue, bind};
+    let sql = "-- dbc:script\n-- name = \"d\"\n-- [vars.DAY]\n-- type = \"date\"\n-- default = \"2020-01-01\"\nSELECT {{DAY}};\n";
+    let mut s = open_form("personal/day", sql);
+    let Overlay::VarForm(ref mut form) = s.overlay else {
+        panic!("VarForm")
+    };
+    assert!(form.validate());
+    let inputs = form.inputs();
+    assert!(inputs.is_empty());
+    let d = datagear::sql::SqlDialect::postgres();
+    let loaded = datapack::script::load_script(sql, &d).expect("load");
+    let bound = bind(&loaded.parameterized, &loaded.file.vars, &inputs).expect("bind");
+    assert!(matches!(bound.as_slice(), [ParamValue::Date(x)] if x == "2020-01-01"));
+}
+
+#[test]
+fn form_emits_run_with_secret_inputs() {
+    use secrecy::ExposeSecret;
+    let sql = "-- dbc:script\n-- name = \"a\"\n-- [vars.NAME]\n-- type = \"text\"\n-- [vars.PW]\n-- type = \"text\"\n-- secret = true\nSELECT {{NAME}}, {{PW}};\n";
+    let mut s = open_form("personal/auth", sql);
+    type_str(&mut s, "alice");
+    let _ = send(&mut s, Message::Key(Key::plain(KeyCode::Tab)));
+    type_str(&mut s, "pw");
+    assert!(!format!("{s:?}").contains("pw"), "state leaked secret");
+    let k = Key::new(
+        KeyCode::Enter,
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        },
+    );
+    let fx = send(&mut s, Message::Key(k));
+    assert_eq!(s.overlay_kind(), OverlayKind::None);
+    assert!(matches!(s.run, RunState::Running { .. }));
+    assert!(!format!("{fx:?}").contains("pw"), "effect leaked secret");
+    let [
+        Effect::RunScript {
+            script_id,
+            inputs,
+            opts,
+            ..
+        },
+    ] = fx.as_slice()
+    else {
+        panic!("fx")
+    };
+    assert_eq!(
+        (script_id.as_str(), opts.max_rows),
+        ("personal/auth", s.settings.max_rows)
+    );
+    assert_eq!(
+        (inputs["NAME"].expose_secret(), inputs["PW"].expose_secret()),
+        ("alice", "pw")
+    );
+}
+
+#[test]
+fn no_vars_runs_directly() {
+    use dbc_app::editor::{EditorMsg, TabOrigin};
+    let mut s = two_libs_state();
+    let fx = send(&mut s, Message::RunScript(Some("personal/monthly".into())));
+    assert_eq!(s.overlay_kind(), OverlayKind::None);
+    assert!(matches!(s.run, RunState::Running { .. }));
+    assert!(
+        matches!(fx.as_slice(), [Effect::RunScript { script_id, inputs, .. }] if script_id == "personal/monthly" && inputs.is_empty())
+    );
+    assert!(send(&mut s, Message::RunScript(Some("personal/monthly".into()))).is_empty());
+    assert_eq!(
+        s.status.message.as_ref().map(|m| m.level),
+        Some(Level::Warn)
+    );
+    s.run = RunState::Idle;
+    let orig = TabOrigin::Script {
+        id: "personal/monthly".into(),
+        path: "/personal/personal/monthly.sql".into(),
+        approved_fps: vec![],
+    };
+    let _ = s.open_tab("personal/monthly".into(), "SELECT 1;".into(), orig);
+    let _ = send(&mut s, Message::Editor(EditorMsg::Insert(" -- x".into())));
+    assert_eq!(send(&mut s, Message::RunScript(None)).len(), 1);
+    let txt = s.status.message.as_ref().map_or("", |m| m.text.as_str());
+    assert!(txt.contains("running saved version"));
+}
+
+#[test]
+fn denial_shown_verbatim() {
+    let mut s = State::new(vec![], App::Studio);
+    s.run = RunState::Running {
+        started: Instant::now(),
+    };
+    let denial = "VIEW mode does not permit 1 statement(s); no approval covers this script";
+    let msg = Message::ScriptRunFailed {
+        script_id: "personal/del".into(),
+        error: denial.into(),
+    };
+    assert!(send(&mut s, msg).is_empty());
+    assert_eq!(s.run, RunState::Idle);
+    let st = s.status.message.as_ref().expect("status error");
+    assert_eq!((st.level, st.text.as_str()), (Level::Error, denial));
 }

@@ -76,6 +76,7 @@ pub enum CommandId {
     PaneSearchPrev,
     Scripts,
     ReloadScripts,
+    RunScript,
     TrustLibrary,
     UntrustLibrary,
 }
@@ -185,6 +186,7 @@ const ARG_DELTA: &[ArgSpec] = &[arg("delta", ArgKind::Delta, false)];
 const ARG_DIR: &[ArgSpec] = &[arg("direction", ArgKind::Direction, false)];
 const ARG_LIB_LABEL: &[ArgSpec] = &[arg("label", ArgKind::Rest, false)];
 const ARG_LIB_TARGET: &[ArgSpec] = &[arg("target", ArgKind::Rest, false)];
+const ARG_OPT_SCRIPT: &[ArgSpec] = &[arg("script", ArgKind::Rest, true)];
 
 #[allow(clippy::too_many_arguments)]
 const fn cmd(
@@ -276,6 +278,7 @@ pub static REGISTRY: &[CommandSpec] = {
         cmd(I::PaneSearchPrev, "pane-search-prev", &[], "Jump to the previous pane search match", Always, &[], false, &[("(connections || tree || grid) && vim_mode != off", "N")], true),
         cmd(I::Scripts, "scripts", &[], "Browse and search saved scripts", Always, &[], false, &[], true),
         cmd(I::ReloadScripts, "reload-scripts", &[], "Reload saved script libraries from disk", Always, &[], false, &[], true),
+        cmd(I::RunScript, "run-script", &[], "Run a saved script", Always, ARG_OPT_SCRIPT, false, &[], true),
         cmd(I::TrustLibrary, "trust-library", &[], "Review and trust a script library", Always, ARG_LIB_LABEL, false, &[], true),
         cmd(I::UntrustLibrary, "untrust-library", &[], "Remove trust for a script library", Always, ARG_LIB_TARGET, false, &[], true),
     ]
@@ -336,6 +339,10 @@ pub fn to_message(id: CommandId, args: &Args) -> Result<Message, CommandError> {
         CommandId::SaveScript => {
             reject_extra(s.name, vals, 1)?;
             return Ok(Message::SaveScript(vals.first().cloned()));
+        }
+        CommandId::RunScript => {
+            reject_extra(s.name, vals, 1)?;
+            return Ok(Message::RunScript(vals.first().cloned()));
         }
         _ => {}
     }

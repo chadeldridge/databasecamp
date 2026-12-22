@@ -277,4 +277,13 @@ pub enum Message {
     UntrustLibrary(String),
     /// Runtime result: trusting or untrusting a library failed.
     TrustFailed(String),
+    /// Run a saved script by optional id (or active `Script`-origin tab).
+    RunScript(Option<String>),
+    /// Runtime result: saved script execution finished.
+    ScriptRunFinished {
+        script_id: String,
+        outcome: RunOutcome,
+    },
+    /// Runtime result: saved script execution failed or was denied.
+    ScriptRunFailed { script_id: String, error: String },
 }

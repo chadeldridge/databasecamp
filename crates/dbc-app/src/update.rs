@@ -34,6 +34,7 @@ const CLIPBOARD_UNAVAILABLE_MSG: &str = "clipboard unavailable; used the unnamed
 ///
 /// This function is pure: it performs no I/O and never reads the system clock.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
     match msg {
         Message::Started => handle_started(state),
@@ -42,7 +43,10 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::ReloadScripts
         | Message::TrustLibrary(_)
         | Message::UntrustLibrary(_)
-        | Message::TrustFailed(_) => handle_scripts_msg(state, msg),
+        | Message::TrustFailed(_)
+        | Message::RunScript(_)
+        | Message::ScriptRunFinished { .. }
+        | Message::ScriptRunFailed { .. } => handle_scripts_msg(state, msg, now),
         Message::Quit => {
             state.quit = true;
             if matches!(state.run, RunState::Running { .. }) {
@@ -146,7 +150,7 @@ fn handle_started(state: &mut State) -> Vec<Effect> {
     effects
 }
 
-fn handle_scripts_msg(state: &mut State, msg: Message) -> Vec<Effect> {
+fn handle_scripts_msg(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
     match msg {
         Message::LibrariesLoaded(libs) => {
             state.scripts.approvals = all_effective_approvals(&libs);
@@ -169,6 +173,19 @@ fn handle_scripts_msg(state: &mut State, msg: Message) -> Vec<Effect> {
         Message::UntrustLibrary(target) => crate::scripts::trust::request_untrust(state, &target),
         Message::TrustFailed(err) => {
             state.status.set_error(err);
+            Vec::new()
+        }
+        Message::RunScript(arg) => crate::scripts::varform::open_or_run(state, arg.as_deref(), now),
+        Message::ScriptRunFinished { outcome, .. } => {
+            state.run = RunState::Idle;
+            state.grid.set_results(outcome);
+            state.status.clear();
+            Vec::new()
+        }
+        Message::ScriptRunFailed { error, .. } => {
+            state.run = RunState::Idle;
+            state.grid.error = Some(error.clone());
+            state.status.set_error(error);
             Vec::new()
         }
         _ => Vec::new(),
@@ -593,6 +610,10 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
     }
     if matches!(state.overlay, Overlay::Trust(_)) {
         effects.extend(crate::scripts::trust::handle_trust_key(state, key));
+        return effects;
+    }
+    if matches!(state.overlay, Overlay::VarForm(_)) {
+        effects.extend(crate::scripts::varform::handle_key(state, key, now));
         return effects;
     }
     if matches!(state.overlay, Overlay::Info { .. }) {

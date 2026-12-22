@@ -15,7 +15,9 @@ use crate::mode::{StatusView, confirm_prompt, mode_badge};
 use crate::palette::PaletteState;
 use crate::palette::ex::SubstituteConfirmState;
 pub use crate::schema::SchemaState;
-pub use crate::scripts::{ScriptBrowserState, ScriptsState, TrustReviewState};
+pub use crate::scripts::{
+    ScriptBrowserState, ScriptsState, TrustReviewState, VarField, VarFormState,
+};
 use crate::settings::Settings;
 use crate::vim::{VimOptions, VimState};
 
@@ -53,6 +55,8 @@ pub enum OverlayKind {
     ScriptBrowser,
     /// Script library trust-review diff overlay.
     Trust,
+    /// Saved-script variable input form overlay.
+    VarForm,
 }
 
 /// Active modal overlay, if any.
@@ -80,6 +84,8 @@ pub enum Overlay {
     ScriptBrowser(ScriptBrowserState),
     /// Script library trust-review diff overlay.
     Trust(TrustReviewState),
+    /// Saved-script variable input form overlay.
+    VarForm(VarFormState),
 }
 
 /// State for the access-mode escalation confirmation overlay.
@@ -375,6 +381,7 @@ impl State {
             Overlay::Info { .. } => OverlayKind::Info,
             Overlay::ScriptBrowser(_) => OverlayKind::ScriptBrowser,
             Overlay::Trust(_) => OverlayKind::Trust,
+            Overlay::VarForm(_) => OverlayKind::VarForm,
         }
     }
 

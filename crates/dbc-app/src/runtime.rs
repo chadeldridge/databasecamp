@@ -4,6 +4,7 @@ pub mod clipboard;
 
 pub use clipboard::{Clipboard, ClipboardError, MemoryClipboard, SystemClipboard};
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,9 +15,11 @@ use datagear::{AccessMode, Canceller, Dialect, ExecOpts};
 use datapack::config::ConnectionProfile;
 use datapack::guard::App;
 use datapack::script::{
-    LoadedLibrary, TrustStore, library_refs, load_library, personal_library_dir, read_approvals_src,
+    LoadedLibrary, TrustStore, all_effective_approvals, library_refs, load_library, load_script,
+    personal_library_dir, prepare, read_approvals_src,
 };
 use datapack::session::{Session, SessionContext};
+use secrecy::SecretString;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
@@ -167,6 +170,12 @@ impl Runtime {
                 approvals_src,
             } => self.trust_library(lib_dir, approvals_src, &tx).await,
             Effect::Untrust { lib_dir } => self.untrust_library(lib_dir, &tx).await,
+            Effect::RunScript {
+                script_id,
+                path,
+                inputs,
+                opts,
+            } => self.run_script(script_id, path, inputs, opts, &tx).await,
         }
     }
 
@@ -240,6 +249,58 @@ impl Runtime {
             Err(err) => Message::RunFailed(err.to_string()),
         };
         let _ = tx.send(msg);
+    }
+
+    async fn run_script(
+        &self,
+        script_id: String,
+        path: PathBuf,
+        inputs: BTreeMap<String, SecretString>,
+        opts: ExecOpts,
+        tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        let res = self.exec_script(path, &inputs, opts, tx).await;
+        let msg = match res {
+            Ok(outcome) => Message::ScriptRunFinished { script_id, outcome },
+            Err(error) => Message::ScriptRunFailed { script_id, error },
+        };
+        let _ = tx.send(msg);
+    }
+
+    async fn exec_script(
+        &self,
+        path: PathBuf,
+        inputs: &BTreeMap<String, SecretString>,
+        opts: ExecOpts,
+        tx: &mpsc::UnboundedSender<Message>,
+    ) -> Result<datapack::session::RunOutcome, String> {
+        let dialect = self.dialect().ok_or_else(|| NOT_CONNECTED.to_owned())?;
+        let (sp, tp) = (self.settings_path.clone(), self.trust_path.clone());
+        let (prepared, approvals) = tokio::task::spawn_blocking(move || {
+            let src =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let (libs, _) = load_all_libraries(sp.as_deref(), tp.as_deref());
+            let loaded = load_script(&src, dialect.as_ref()).map_err(|e| e.to_string())?;
+            let prepared = prepare(loaded, dialect.as_ref()).map_err(|e| e.to_string())?;
+            Ok::<_, String>((prepared, all_effective_approvals(&libs)))
+        })
+        .await
+        .map_err(|e| format!("script load task failed: {e}"))??;
+        let mut guard = self.session.lock().await;
+        let active = guard.as_mut().ok_or_else(|| NOT_CONNECTED.to_owned())?;
+        let before = active.mode();
+        let res = active
+            .run_script(&prepared, inputs, &approvals, opts, Instant::now())
+            .await;
+        let after = active.mode();
+        drop(guard);
+        if after != before {
+            let _ = tx.send(Message::ModeChanged {
+                mode: after,
+                reason: ModeChangeReason::IdleRevert,
+            });
+        }
+        res.map_err(|e| e.to_string())
     }
 
     async fn cancel(&self) {
