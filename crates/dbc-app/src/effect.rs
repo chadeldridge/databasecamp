@@ -69,4 +69,16 @@ pub enum Effect {
     SaveSettings(Settings),
     /// Scan and load personal and shared saved-script libraries from disk.
     LoadLibraries,
+    /// Trust a shared library pinned to the exact `approvals_src` reviewed by the user.
+    Trust {
+        /// Library directory path.
+        lib_dir: PathBuf,
+        /// Exact `approvals.toml` contents reviewed in the trust overlay.
+        approvals_src: String,
+    },
+    /// Remove trust for a library directory or raw stored path.
+    Untrust {
+        /// Library directory or exact stored path to remove from the trust store.
+        lib_dir: PathBuf,
+    },
 }

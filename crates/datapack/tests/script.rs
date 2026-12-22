@@ -454,6 +454,26 @@ mod trust {
         let err = TrustStore::open(&tf, None).unwrap_err();
         assert!(matches!(err, ScriptError::Trust { .. }));
     }
+
+    #[test]
+    fn untrust_by_missing_path() {
+        let (_d, lib, tf) = setup();
+        let canon = std::fs::canonicalize(&lib).unwrap();
+        let mut store = TrustStore::open(&tf, None).unwrap();
+        store.trust(&lib, &approvals_src(1)).unwrap();
+        std::fs::remove_dir_all(&lib).unwrap();
+        assert!(!lib.exists());
+
+        assert!(store.untrust(&canon).is_err());
+        assert!(!store.untrust_path(&canon.join("other")).unwrap());
+        assert!(store.untrust_path(&canon).unwrap());
+        assert!(!store.untrust_path(&canon).unwrap());
+
+        let saved = std::fs::read_to_string(&tf).unwrap();
+        assert!(!saved.contains(&canon.display().to_string()));
+        let mut again = TrustStore::open(&tf, None).unwrap();
+        assert!(!again.untrust_path(&canon).unwrap());
+    }
 }
 
 mod prepared {

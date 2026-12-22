@@ -1,7 +1,11 @@
 //! Saved script libraries state and overlays.
 
 pub mod browser;
+pub mod diff;
 pub mod state;
+pub mod trust;
 
 pub use browser::{ScriptBrowserState, ScriptEntry};
+pub use diff::{DiffLine, line_diff};
 pub use state::ScriptsState;
+pub use trust::TrustReviewState;

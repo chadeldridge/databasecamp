@@ -76,6 +76,8 @@ pub enum CommandId {
     PaneSearchPrev,
     Scripts,
     ReloadScripts,
+    TrustLibrary,
+    UntrustLibrary,
 }
 
 /// Expected kind for a command argument.
@@ -181,6 +183,8 @@ const ARG_SET: &[ArgSpec] = &[arg("expr", ArgKind::SetExpr, true)];
 const ARG_HELP: &[ArgSpec] = &[arg("topic", ArgKind::Rest, true)];
 const ARG_DELTA: &[ArgSpec] = &[arg("delta", ArgKind::Delta, false)];
 const ARG_DIR: &[ArgSpec] = &[arg("direction", ArgKind::Direction, false)];
+const ARG_LIB_LABEL: &[ArgSpec] = &[arg("label", ArgKind::Rest, false)];
+const ARG_LIB_TARGET: &[ArgSpec] = &[arg("target", ArgKind::Rest, false)];
 
 #[allow(clippy::too_many_arguments)]
 const fn cmd(
@@ -272,6 +276,8 @@ pub static REGISTRY: &[CommandSpec] = {
         cmd(I::PaneSearchPrev, "pane-search-prev", &[], "Jump to the previous pane search match", Always, &[], false, &[("(connections || tree || grid) && vim_mode != off", "N")], true),
         cmd(I::Scripts, "scripts", &[], "Browse and search saved scripts", Always, &[], false, &[], true),
         cmd(I::ReloadScripts, "reload-scripts", &[], "Reload saved script libraries from disk", Always, &[], false, &[], true),
+        cmd(I::TrustLibrary, "trust-library", &[], "Review and trust a script library", Always, ARG_LIB_LABEL, false, &[], true),
+        cmd(I::UntrustLibrary, "untrust-library", &[], "Remove trust for a script library", Always, ARG_LIB_TARGET, false, &[], true),
     ]
 };
 
@@ -367,6 +373,12 @@ pub fn to_message(id: CommandId, args: &Args) -> Result<Message, CommandError> {
             s.name,
             require_arg(s.name, vals, 0, "direction")?,
         )?))),
+        CommandId::TrustLibrary => Ok(Message::TrustLibrary(
+            require_arg(s.name, vals, 0, "label")?.to_owned(),
+        )),
+        CommandId::UntrustLibrary => Ok(Message::UntrustLibrary(
+            require_arg(s.name, vals, 0, "target")?.to_owned(),
+        )),
         _ => Err(CommandError::Unavailable(format!(
             "`{}` has no message mapping",
             s.name

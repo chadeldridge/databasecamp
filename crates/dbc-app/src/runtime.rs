@@ -14,7 +14,7 @@ use datagear::{AccessMode, Canceller, Dialect, ExecOpts};
 use datapack::config::ConnectionProfile;
 use datapack::guard::App;
 use datapack::script::{
-    LoadedLibrary, TrustStore, library_refs, load_library, personal_library_dir,
+    LoadedLibrary, TrustStore, library_refs, load_library, personal_library_dir, read_approvals_src,
 };
 use datapack::session::{Session, SessionContext};
 use tokio::runtime::Handle;
@@ -26,6 +26,8 @@ use crate::settings::{Settings, default_settings_path, parse_settings, render_se
 use crate::state::ConnInfo;
 
 const NOT_CONNECTED: &str = "not connected";
+const APPROVALS_CHANGED_MSG: &str =
+    "approvals.toml changed while you were reviewing it; review again";
 const MAX_PATH_COMPLETIONS: usize = 200;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -44,6 +46,7 @@ pub struct Runtime {
     dialect: Arc<StdMutex<Option<Arc<dyn Dialect>>>>,
     clipboard: Arc<StdMutex<Box<dyn Clipboard>>>,
     settings_path: Option<PathBuf>,
+    trust_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for Runtime {
@@ -72,7 +75,15 @@ impl Runtime {
             dialect: Arc::new(StdMutex::new(None)),
             clipboard: Arc::new(StdMutex::new(Box::new(SystemClipboard::new()))),
             settings_path: default_settings_path(),
+            trust_path: TrustStore::default_path(),
         }
+    }
+
+    /// Overrides the trust store path used for script library trust operations (for tests).
+    #[must_use]
+    pub fn with_trust_path(mut self, path: Option<PathBuf>) -> Self {
+        self.trust_path = path;
+        self
     }
 
     /// Overrides the destination path used when executing [`Effect::SaveSettings`].
@@ -151,6 +162,11 @@ impl Runtime {
             Effect::CompletePath { prefix } => complete_path(prefix, &tx).await,
             Effect::SaveSettings(settings) => self.save_settings(settings).await,
             Effect::LoadLibraries => self.load_libraries(&tx).await,
+            Effect::Trust {
+                lib_dir,
+                approvals_src,
+            } => self.trust_library(lib_dir, approvals_src, &tx).await,
+            Effect::Untrust { lib_dir } => self.untrust_library(lib_dir, &tx).await,
         }
     }
 
@@ -374,8 +390,11 @@ impl Runtime {
 
     async fn load_libraries(&self, tx: &mpsc::UnboundedSender<Message>) {
         let settings_path = self.settings_path.clone();
-        let res =
-            tokio::task::spawn_blocking(move || load_all_libraries(settings_path.as_deref())).await;
+        let trust_path = self.trust_path.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            load_all_libraries(settings_path.as_deref(), trust_path.as_deref())
+        })
+        .await;
         match res {
             Ok((libs, warning)) => {
                 if let Some(msg) = warning {
@@ -392,22 +411,105 @@ impl Runtime {
             }
         }
     }
+
+    async fn trust_library(
+        &self,
+        lib_dir: PathBuf,
+        src: String,
+        tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        let trust_path = self.trust_path.clone();
+        let display = lib_dir.display().to_string();
+        let res = tokio::task::spawn_blocking(move || {
+            let cur = read_approvals_src(&lib_dir)
+                .map_err(|e| format!("failed to read approvals.toml: {e}"))?;
+            if cur.as_deref() != Some(src.as_str()) {
+                return Err(APPROVALS_CHANGED_MSG.to_owned());
+            }
+            open_trust_store(trust_path.as_deref())?
+                .trust(&lib_dir, &src)
+                .map_err(|e| format!("failed to trust library: {e}"))
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => {
+                let _ = tx.send(Message::SetStatus(format!("trusted {display}")));
+                self.load_libraries(tx).await;
+            }
+            Ok(Err(err)) => {
+                let _ = tx.send(Message::TrustFailed(err));
+            }
+            Err(err) => {
+                let _ = tx.send(Message::TrustFailed(format!("trust task failed: {err}")));
+            }
+        }
+    }
+
+    async fn untrust_library(&self, lib_dir: PathBuf, tx: &mpsc::UnboundedSender<Message>) {
+        let trust_path = self.trust_path.clone();
+        let display = lib_dir.display().to_string();
+        let res = tokio::task::spawn_blocking(move || {
+            let mut store = open_trust_store(trust_path.as_deref())?;
+            let mut removed = store
+                .untrust_path(&lib_dir)
+                .map_err(|e| format!("failed to untrust library: {e}"))?;
+            if !removed
+                && let Ok(canon) = std::fs::canonicalize(&lib_dir)
+                && canon != lib_dir
+            {
+                removed = store
+                    .untrust_path(&canon)
+                    .map_err(|e| format!("failed to untrust library: {e}"))?;
+            }
+            Ok(removed)
+        })
+        .await;
+        match res {
+            Ok(Ok(true)) => {
+                let _ = tx.send(Message::SetStatus(format!("removed trust for {display}")));
+                self.load_libraries(tx).await;
+            }
+            Ok(Ok(false)) => {
+                let _ = tx.send(Message::SetStatus(format!(
+                    "library is not trusted: {display}"
+                )));
+            }
+            Ok(Err(err)) => {
+                let _ = tx.send(Message::TrustFailed(err));
+            }
+            Err(err) => {
+                let _ = tx.send(Message::TrustFailed(format!("untrust task failed: {err}")));
+            }
+        }
+    }
 }
 
-fn load_all_libraries(settings_path: Option<&Path>) -> (Vec<LoadedLibrary>, Option<String>) {
+fn open_trust_store(trust_path: Option<&Path>) -> Result<TrustStore, String> {
+    let Some(path) = trust_path else {
+        return Err("could not determine trust store path".to_owned());
+    };
+    let personal_dir = personal_library_dir();
+    TrustStore::open(path, personal_dir.as_deref())
+        .map_err(|e| format!("failed to open trust store: {e}"))
+}
+
+fn load_all_libraries(
+    settings_path: Option<&Path>,
+    trust_path: Option<&Path>,
+) -> (Vec<LoadedLibrary>, Option<String>) {
     let personal_dir = personal_library_dir();
     let shared_dirs = load_shared_library_dirs(settings_path);
     let refs = library_refs(personal_dir.as_deref(), &shared_dirs);
 
-    let (store, warning) = match TrustStore::default_path() {
-        Some(trust_path) => match TrustStore::open(&trust_path, personal_dir.as_deref()) {
+    let (store, warning) = match trust_path {
+        Some(trust_path) => match TrustStore::open(trust_path, personal_dir.as_deref()) {
             Ok(store) => (store, None),
             Err(err) => {
                 tracing::warn!(error = %err, "failed to open trust store; treating libraries as untrusted");
                 let warning = format!(
                     "could not open trust store ({err}); script libraries treated as untrusted"
                 );
-                (TrustStore::empty(&trust_path, None), Some(warning))
+                (TrustStore::empty(trust_path, None), Some(warning))
             }
         },
         None => (TrustStore::empty(Path::new(""), None), None),
