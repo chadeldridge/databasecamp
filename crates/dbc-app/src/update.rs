@@ -37,9 +37,12 @@ const CLIPBOARD_UNAVAILABLE_MSG: &str = "clipboard unavailable; used the unnamed
 pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
     match msg {
         Message::Started => handle_started(state),
-        Message::LibrariesLoaded(_) | Message::OpenScriptBrowser | Message::ReloadScripts => {
-            handle_scripts_msg(state, msg)
-        }
+        Message::LibrariesLoaded(_)
+        | Message::OpenScriptBrowser
+        | Message::ReloadScripts
+        | Message::TrustLibrary(_)
+        | Message::UntrustLibrary(_)
+        | Message::TrustFailed(_) => handle_scripts_msg(state, msg),
         Message::Quit => {
             state.quit = true;
             if matches!(state.run, RunState::Running { .. }) {
@@ -158,6 +161,15 @@ fn handle_scripts_msg(state: &mut State, msg: Message) -> Vec<Effect> {
         Message::ReloadScripts => {
             state.scripts.loading = true;
             vec![Effect::LoadLibraries]
+        }
+        Message::TrustLibrary(label) => {
+            crate::scripts::trust::open_trust_review(state, &label);
+            Vec::new()
+        }
+        Message::UntrustLibrary(target) => crate::scripts::trust::request_untrust(state, &target),
+        Message::TrustFailed(err) => {
+            state.status.set_error(err);
+            Vec::new()
         }
         _ => Vec::new(),
     }
@@ -577,6 +589,10 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
     }
     if matches!(state.overlay, Overlay::SubstituteConfirm(_)) {
         handle_substitute_confirm_key(state, key);
+        return effects;
+    }
+    if matches!(state.overlay, Overlay::Trust(_)) {
+        effects.extend(crate::scripts::trust::handle_trust_key(state, key));
         return effects;
     }
     if matches!(state.overlay, Overlay::Info { .. }) {

@@ -271,4 +271,10 @@ pub enum Message {
     OpenScriptBrowser,
     /// Rescan saved script libraries from disk.
     ReloadScripts,
+    /// Open the trust-review overlay for the named script library.
+    TrustLibrary(String),
+    /// Remove trust for a script library by label or raw path.
+    UntrustLibrary(String),
+    /// Runtime result: trusting or untrusting a library failed.
+    TrustFailed(String),
 }

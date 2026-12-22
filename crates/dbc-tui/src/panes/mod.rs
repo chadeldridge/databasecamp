@@ -11,6 +11,7 @@ pub mod schema;
 pub mod scripts;
 pub mod status;
 pub mod substitute;
+pub mod trust;
 
 use dbc_app::theme::mocha;
 use ratatui::Frame;

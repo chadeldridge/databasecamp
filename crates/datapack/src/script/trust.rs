@@ -201,6 +201,25 @@ impl TrustStore {
         self.save_or_revert(&dir, previous)
     }
 
+    /// Removes trust for the exact stored key `stored` without canonicalising,
+    /// saving the store only when an entry is removed.
+    ///
+    /// Returns `Ok(true)` if an entry was removed, or `Ok(false)` if no entry
+    /// matched `stored`. Use this to remove stale entries for directories that
+    /// have been moved or deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`ScriptError::Io`] if the trust file cannot be written. The in-memory
+    /// store is unchanged on failure.
+    pub fn untrust_path(&mut self, stored: &Path) -> Result<bool, ScriptError> {
+        let Some(previous) = self.entries.remove(stored) else {
+            return Ok(false);
+        };
+        self.save_or_revert(stored, Some(previous))?;
+        Ok(true)
+    }
+
     fn save_or_revert(
         &mut self,
         dir: &Path,
