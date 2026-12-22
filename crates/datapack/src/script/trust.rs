@@ -94,6 +94,20 @@ impl TrustStore {
         })
     }
 
+    /// Creates an empty in-memory store bound to `path` without reading disk.
+    ///
+    /// Pass `personal_dir: None` when falling back after [`open`](Self::open)
+    /// fails so every library with an `approvals.toml` is treated as
+    /// [`TrustState::Untrusted`].
+    #[must_use]
+    pub fn empty(path: &Path, personal_dir: Option<&Path>) -> Self {
+        Self {
+            path: path.to_owned(),
+            personal_dir: personal_dir.map(Path::to_owned),
+            entries: BTreeMap::new(),
+        }
+    }
+
     /// The default trust file, `trust.toml` in the app data directory.
     #[must_use]
     pub fn default_path() -> Option<PathBuf> {

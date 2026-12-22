@@ -1,6 +1,6 @@
 //! Application settings loading, validation, serialization, and `:set` handling.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +17,14 @@ pub const SETTING_NAMES: &[&str] = &[
     "max_rows",
 ];
 
+/// Script library configuration nested under `[scripts]` in `settings.toml`.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ScriptSettings {
+    /// Shared script library directories (supports leading `~` and paths relative to `settings.toml`).
+    pub libraries: Vec<PathBuf>,
+}
+
 /// Persistent user configuration stored in `settings.toml`.
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
@@ -29,6 +37,8 @@ pub struct Settings {
     pub max_rows: usize,
     /// Vim engine options nested under `[vim]` in `settings.toml`.
     pub vim: VimOptions,
+    /// Script library options nested under `[scripts]` in `settings.toml`.
+    pub scripts: ScriptSettings,
 }
 
 impl Default for Settings {
@@ -38,7 +48,41 @@ impl Default for Settings {
             idle_revert_minutes: 15,
             max_rows: 10_000,
             vim: VimOptions::default(),
+            scripts: ScriptSettings::default(),
         }
+    }
+}
+
+impl Settings {
+    /// Expands leading `~` and resolves relative library paths against `settings_dir`.
+    #[must_use]
+    pub fn library_dirs(&self, settings_dir: &Path) -> Vec<PathBuf> {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        self.library_dirs_with_home(settings_dir, home.as_deref().map(Path::new))
+    }
+
+    /// Expands leading `~` using `home` and resolves relative library paths against `settings_dir`.
+    #[must_use]
+    pub fn library_dirs_with_home(&self, settings_dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+        self.scripts
+            .libraries
+            .iter()
+            .map(|raw| expand_library_dir(raw, settings_dir, home))
+            .collect()
+    }
+}
+
+fn expand_library_dir(raw: &Path, settings_dir: &Path, home: Option<&Path>) -> PathBuf {
+    if raw == Path::new("~") {
+        return home.map_or_else(|| raw.to_path_buf(), Path::to_path_buf);
+    }
+    if let Ok(rest) = raw.strip_prefix("~") {
+        return home.map_or_else(|| raw.to_path_buf(), |h| h.join(rest));
+    }
+    if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        settings_dir.join(raw)
     }
 }
 
