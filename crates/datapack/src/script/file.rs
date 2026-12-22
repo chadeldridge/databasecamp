@@ -119,6 +119,12 @@ pub enum ScriptError {
         /// How many statements the script has.
         statements: usize,
     },
+    /// A script path is invalid for saving into a library.
+    #[error("invalid script path: {reason}")]
+    InvalidPath {
+        /// Why the path was rejected.
+        reason: &'static str,
+    },
     /// The file could not be read.
     #[error(transparent)]
     Io(#[from] std::io::Error),
