@@ -8,6 +8,7 @@ pub mod info;
 pub mod palette;
 pub mod run_choice;
 pub mod schema;
+pub mod scripts;
 pub mod status;
 pub mod substitute;
 

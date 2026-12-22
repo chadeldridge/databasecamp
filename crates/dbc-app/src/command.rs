@@ -74,6 +74,8 @@ pub enum CommandId {
     PaneSearchOpen,
     PaneSearchNext,
     PaneSearchPrev,
+    Scripts,
+    ReloadScripts,
 }
 
 /// Expected kind for a command argument.
@@ -268,6 +270,8 @@ pub static REGISTRY: &[CommandSpec] = {
         cmd(I::PaneSearchOpen, "pane-search-open", &[], "Search within the active pane", Always, &[], false, &[("connections || tree || grid", "ctrl-f"), ("(connections || tree || grid) && vim_mode != off", "/")], true),
         cmd(I::PaneSearchNext, "pane-search-next", &[], "Jump to the next pane search match", Always, &[], false, &[("(connections || tree || grid) && vim_mode != off", "n")], true),
         cmd(I::PaneSearchPrev, "pane-search-prev", &[], "Jump to the previous pane search match", Always, &[], false, &[("(connections || tree || grid) && vim_mode != off", "N")], true),
+        cmd(I::Scripts, "scripts", &[], "Browse and search saved scripts", Always, &[], false, &[], true),
+        cmd(I::ReloadScripts, "reload-scripts", &[], "Reload saved script libraries from disk", Always, &[], false, &[], true),
     ]
 };
 
@@ -398,6 +402,7 @@ fn simple_message(id: CommandId) -> Option<Message> {
         I::RunChoicePrev => M::RunChoicePrev, I::RunChoiceNext => M::RunChoiceNext,
         I::RunChoiceConfirm => M::RunChoiceConfirm, I::RunChoiceCancel => M::RunChoiceCancel,
         I::PaneSearchOpen => M::PaneSearchOpen, I::PaneSearchNext => M::PaneSearchNext, I::PaneSearchPrev => M::PaneSearchPrev,
+        I::Scripts => M::OpenScriptBrowser, I::ReloadScripts => M::ReloadScripts,
         _ => return None,
     })
 }

@@ -15,7 +15,7 @@ use crate::mode::{StatusView, confirm_prompt, mode_badge};
 use crate::palette::PaletteState;
 use crate::palette::ex::SubstituteConfirmState;
 pub use crate::schema::SchemaState;
-pub use crate::scripts::ScriptsState;
+pub use crate::scripts::{ScriptBrowserState, ScriptsState};
 use crate::settings::Settings;
 use crate::vim::{VimOptions, VimState};
 
@@ -49,6 +49,8 @@ pub enum OverlayKind {
     SubstituteConfirm,
     /// Informational modal overlay (for example `:help`).
     Info,
+    /// Saved-scripts browser and fuzzy search overlay.
+    ScriptBrowser,
 }
 
 /// Active modal overlay, if any.
@@ -72,6 +74,8 @@ pub enum Overlay {
         /// Body text displayed inside the overlay.
         body: String,
     },
+    /// Saved-scripts browser and fuzzy search overlay.
+    ScriptBrowser(ScriptBrowserState),
 }
 
 /// State for the access-mode escalation confirmation overlay.
@@ -365,6 +369,7 @@ impl State {
             Overlay::Palette(_) => OverlayKind::Palette,
             Overlay::SubstituteConfirm(_) => OverlayKind::SubstituteConfirm,
             Overlay::Info { .. } => OverlayKind::Info,
+            Overlay::ScriptBrowser(_) => OverlayKind::ScriptBrowser,
         }
     }
 

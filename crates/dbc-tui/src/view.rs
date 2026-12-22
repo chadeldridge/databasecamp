@@ -48,6 +48,7 @@ pub fn view(state: &State, frame: &mut Frame, now: Instant) {
                 Overlay::Palette(p) => panes::palette::render(p, frame),
                 Overlay::SubstituteConfirm(sub) => panes::substitute::render(sub, frame),
                 Overlay::Info { title, body } => panes::info::render(title, body, frame),
+                Overlay::ScriptBrowser(b) => panes::scripts::render(state, b, frame),
                 Overlay::None => {}
             }
         }

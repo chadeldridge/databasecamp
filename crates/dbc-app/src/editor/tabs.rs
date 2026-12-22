@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use datapack::script::Fingerprint;
+
 use crate::editor::edit::EditorState;
 
 const MAX_CLOSED_TABS: usize = 20;
@@ -18,6 +20,15 @@ pub enum TabOrigin {
     Scratch,
     /// Buffer opened from or associated with a filesystem path.
     File(PathBuf),
+    /// Buffer opened from a saved library script.
+    Script {
+        /// Script id (`<label>/<relative path without .sql>`).
+        id: String,
+        /// Full path to the `.sql` file on disk.
+        path: PathBuf,
+        /// Fingerprints of effective approvals matching the file when opened.
+        approved_fps: Vec<Fingerprint>,
+    },
 }
 
 /// A single SQL editor tab.

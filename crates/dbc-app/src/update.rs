@@ -18,6 +18,7 @@ use crate::mode::format_idle_duration;
 use crate::palette::complete::{self, Completion};
 use crate::palette::ex::{self, ExCommand, ExCtx, SubstituteConfirmState, substitute};
 use crate::palette::{PaletteForm, PaletteState, cmdline, rank_commands};
+use crate::scripts::browser::{self, ScriptBrowserState};
 use crate::state::{
     ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice, RunChoiceState,
     RunState, State,
@@ -36,7 +37,9 @@ const CLIPBOARD_UNAVAILABLE_MSG: &str = "clipboard unavailable; used the unnamed
 pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
     match msg {
         Message::Started => handle_started(state),
-        Message::LibrariesLoaded(libs) => handle_libraries_loaded(state, libs),
+        Message::LibrariesLoaded(_) | Message::OpenScriptBrowser | Message::ReloadScripts => {
+            handle_scripts_msg(state, msg)
+        }
         Message::Quit => {
             state.quit = true;
             if matches!(state.run, RunState::Running { .. }) {
@@ -140,14 +143,24 @@ fn handle_started(state: &mut State) -> Vec<Effect> {
     effects
 }
 
-fn handle_libraries_loaded(
-    state: &mut State,
-    libs: Vec<datapack::script::LoadedLibrary>,
-) -> Vec<Effect> {
-    state.scripts.approvals = all_effective_approvals(&libs);
-    state.scripts.libraries = libs;
-    state.scripts.loading = false;
-    Vec::new()
+fn handle_scripts_msg(state: &mut State, msg: Message) -> Vec<Effect> {
+    match msg {
+        Message::LibrariesLoaded(libs) => {
+            state.scripts.approvals = all_effective_approvals(&libs);
+            state.scripts.libraries = libs;
+            state.scripts.loading = false;
+            Vec::new()
+        }
+        Message::OpenScriptBrowser => {
+            state.overlay = Overlay::ScriptBrowser(ScriptBrowserState::open(state));
+            Vec::new()
+        }
+        Message::ReloadScripts => {
+            state.scripts.loading = true;
+            vec![Effect::LoadLibraries]
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn handle_ex(state: &mut State, cmd: &ExCommand, now: Instant) -> Vec<Effect> {
@@ -554,6 +567,10 @@ fn apply_resolution(
 
 fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
     let mut effects = flush_expired_pending(state, now);
+    if matches!(state.overlay, Overlay::ScriptBrowser(_)) {
+        handle_script_browser_key(state, key);
+        return effects;
+    }
     if matches!(state.overlay, Overlay::Palette(_)) {
         effects.extend(handle_palette_key(state, key, now));
         return effects;
@@ -871,6 +888,76 @@ fn handle_global_ex(state: &mut State, cmd: &ex::GlobalCmd, now: Instant) -> Vec
         state.status.set_info(substitute::LITERAL_PATTERNS_MSG);
     }
     effects
+}
+
+fn handle_script_browser_key(state: &mut State, key: Key) {
+    let is_up = key.code == KeyCode::Up || key == Key::ctrl('p');
+    let is_down = key.code == KeyCode::Down || key == Key::ctrl('n');
+    let is_printable = !key.mods.ctrl && !key.mods.alt && !key.mods.super_;
+    if key.code == KeyCode::Esc {
+        state.overlay = Overlay::None;
+        return;
+    }
+    if is_up || is_down {
+        if let Overlay::ScriptBrowser(ref mut browser) = state.overlay {
+            if is_up {
+                browser.move_up();
+            } else {
+                browser.move_down();
+            }
+        }
+        return;
+    }
+    match key.code {
+        KeyCode::Enter => handle_script_browser_enter(state),
+        KeyCode::Backspace => {
+            if let Overlay::ScriptBrowser(ref mut browser) = state.overlay
+                && browser.query.pop().is_some()
+            {
+                browser.refresh(&state.scripts.libraries);
+            }
+        }
+        KeyCode::Char(ch) if is_printable && !ch.is_control() => {
+            if let Overlay::ScriptBrowser(ref mut browser) = state.overlay {
+                browser.query.push(ch);
+                browser.refresh(&state.scripts.libraries);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_script_browser_enter(state: &mut State) {
+    let entry = match &state.overlay {
+        Overlay::ScriptBrowser(browser) => {
+            let all = browser::entries(state);
+            browser.selected_entry(&all).map(|e| {
+                (
+                    e.script.id.clone(),
+                    e.script.path.clone(),
+                    e.script.file.clone(),
+                )
+            })
+        }
+        _ => None,
+    };
+    let Some((id, path, file)) = entry else {
+        return;
+    };
+    match file {
+        Ok(parsed) => {
+            let text = browser::script_text(&parsed);
+            let approved_fps = browser::matching_approved_fps(&text, state);
+            let origin = TabOrigin::Script {
+                id: id.clone(),
+                path,
+                approved_fps,
+            };
+            let _ = state.open_tab(id, text, origin);
+            state.overlay = Overlay::None;
+        }
+        Err(error) => state.status.set_error(format!("{id}: {error}")),
+    }
 }
 
 fn handle_palette_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {

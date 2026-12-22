@@ -1,0 +1,24 @@
+---
+source: crates/dbc-tui/tests/snapshots.rs
+expression: "render(&s, 80, 20).1"
+---
+┌ Connections ─────────┐┌ Editor ──────────────────────────────────────────────┐
+│  dev [dev]           ││ Scratch 1                                            │
+│● prod [prod]         ││ 1                                                    │
+│                      ││                                                      │
+│                      ││                                                      │
+│                      ││                                                      │
+│                      ││                                                      │
+└───┌ Scripts ─────────────────────────────────────────────────────────────┐   │
+┌ Sc│>                                                                     │   │
+│No │personal/monthly  Monthly report  [personal]  1                       │───┘
+│   │team/find-person  Find person  [untrusted]  0                         │───┐
+│   │team/broken  [untrusted]  0  ! invalid script header (line 2)         │   │
+│   └──────────────────────────────────────────────────────────────────────┘   │
+│                      ││                                                      │
+│                      ││                                                      │
+│                      ││                                                      │
+│                      ││                                                      │
+│                      ││                                                      │
+└──────────────────────┘└──────────────────────────────────────────────────────┘
+ VIEW   NORMAL  prod [prod]
