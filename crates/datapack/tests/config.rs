@@ -367,3 +367,11 @@ fn readme_profile_example_parses() {
     let profiles = parse_profiles(toml).expect("README.md TOML example should parse");
     assert!(!profiles.connections.is_empty());
 }
+
+#[test]
+fn history_defaults_to_true() {
+    let p = &parse_profiles(&one("")).unwrap().connections[0];
+    assert!(p.history);
+    let p = &parse_profiles(&one("history = false")).unwrap().connections[0];
+    assert!(!p.history);
+}

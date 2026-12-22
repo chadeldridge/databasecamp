@@ -61,6 +61,7 @@ async fn start_pg() -> (ContainerAsync<Postgres>, SessionContext, ConnectionProf
         credential: CredentialRef::Keyring { key: "pg".into() },
         mode_credentials: BTreeMap::default(),
         ssh: None,
+        history: true,
     };
     (pg, ctx, profile)
 }
