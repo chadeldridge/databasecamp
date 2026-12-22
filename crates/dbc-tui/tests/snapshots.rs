@@ -481,3 +481,82 @@ fn palette_colors_and_info_overlay() {
     let (title_x, title_y) = find_in_buf(&ibuf, 80, 24, "Help").expect("title");
     assert_eq!(ibuf[(title_x, title_y)].bg, Color::Rgb(24, 24, 37));
 }
+
+#[test]
+fn script_browser_snapshot() {
+    use datagear::sql::SqlDialect;
+    use datapack::script::{
+        ApprovalsFile, LibraryKind, LibraryRef, LibraryScript, LoadedLibrary, TrustState,
+        load_script, parse_approvals, parse_script, prepare,
+    };
+    let lib = |label: &str, dir: &str, kind, trust, scripts, src: Option<String>| {
+        let approvals = src.as_deref().map_or_else(ApprovalsFile::default, |s| {
+            parse_approvals(s).expect("approvals")
+        });
+        LoadedLibrary {
+            lib: LibraryRef {
+                label: label.into(),
+                dir: dir.into(),
+                kind,
+            },
+            scripts,
+            trust,
+            approvals,
+            approvals_src: src,
+            approvals_error: None,
+        }
+    };
+    let item = |id: &str, path: &str, file| LibraryScript {
+        id: id.into(),
+        path: path.into(),
+        file,
+    };
+    let sql = "SELECT 1;";
+    let d = SqlDialect::postgres();
+    let fp = prepare(load_script(sql, &d).expect("load"), &d)
+        .expect("prep")
+        .fingerprint()
+        .clone();
+    let appr = format!(
+        "[[approval]]\nscript = \"monthly.sql\"\nfingerprint = \"{fp}\"\nmodes = [\"view\"]\n\
+         connections = [\"prod\"]\napproved_by = \"Alice\"\napproved_at = 2026-12-10T00:00:00Z\n"
+    );
+    let m = parse_script(&format!(
+        "-- dbc:script\n-- name = \"Monthly report\"\n{sql}"
+    ))
+    .expect("s");
+    let f = parse_script("-- dbc:script\n-- name = \"Find person\"\nSELECT 2;").expect("s");
+    let personal = lib(
+        "personal",
+        "/data/scripts",
+        LibraryKind::Personal,
+        TrustState::Personal,
+        vec![item("personal/monthly", "/data/scripts/monthly.sql", Ok(m))],
+        Some(appr),
+    );
+    let team = lib(
+        "team",
+        "/shared/team",
+        LibraryKind::Shared,
+        TrustState::Untrusted,
+        vec![
+            item("team/find-person", "/shared/team/find-person.sql", Ok(f)),
+            item(
+                "team/broken",
+                "/shared/team/broken.sql",
+                Err("invalid script header (line 2)".into()),
+            ),
+        ],
+        None,
+    );
+    let mut s = state_for(Some(AccessMode::View));
+    let _ = update(
+        &mut s,
+        Message::LibrariesLoaded(vec![personal, team]),
+        Instant::now(),
+    );
+    let cmd =
+        command::to_message(command::CommandId::Scripts, &command::Args::default()).expect("c");
+    let _ = update(&mut s, cmd, Instant::now());
+    insta::assert_snapshot!("script_browser_80x20", render(&s, 80, 20).1);
+}

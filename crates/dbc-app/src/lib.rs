@@ -44,7 +44,7 @@ pub use effect::Effect;
 pub use message::{Message, ModeChangeReason};
 pub use mode::{MODE_DISCLAIMER, ModeBadge, StatusView, Tone, mode_badge};
 pub use runtime::Runtime;
-pub use scripts::ScriptsState;
+pub use scripts::{ScriptBrowserState, ScriptsState};
 pub use state::{
     ConfirmState, Conn, ConnInfo, Focus, Level, Overlay, OverlayKind, PaneSearch, RunChoice,
     RunChoiceState, RunState, State, StatusLine, StatusMessage,

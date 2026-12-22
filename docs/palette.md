@@ -74,6 +74,8 @@ Global chords (`ctrl-shift-p`, `ctrl-p`, `f5`, `ctrl-enter`, `f6`, `f8`, `alt-d`
 | `pane-search-open` | — | Always | — | `connections \|\| tree \|\| grid`: `ctrl-f`; with `vim_mode != off`: `/` | Search within the active pane |
 | `pane-search-next` | — | Always | — | `(connections \|\| tree \|\| grid) && vim_mode != off`: `n` | Jump to the next pane search match |
 | `pane-search-prev` | — | Always | — | `(connections \|\| tree \|\| grid) && vim_mode != off`: `N` | Jump to the previous pane search match |
+| `scripts` | — | Always | — | — | Browse and search saved scripts |
+| `reload-scripts` | — | Always | — | — | Reload saved script libraries from disk |
 
 `grid-move` accepts: `up`, `down`, `left`, `right`, `page-up`, `page-down`, `half-page-up`, `half-page-down`, `first-row`, `last-row`, `first-col`, `last-col`.
 

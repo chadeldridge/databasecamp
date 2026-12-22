@@ -267,4 +267,8 @@ pub enum Message {
     Ex(ExCommand),
     /// Runtime result: script libraries scanned and loaded from disk.
     LibrariesLoaded(Vec<LoadedLibrary>),
+    /// Open the saved-scripts browser overlay.
+    OpenScriptBrowser,
+    /// Rescan saved script libraries from disk.
+    ReloadScripts,
 }

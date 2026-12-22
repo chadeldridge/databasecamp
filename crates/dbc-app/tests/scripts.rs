@@ -114,3 +114,170 @@ fn started_emits_load_libraries() {
     assert!(state.scripts.loading);
     assert_eq!(effects, vec![Effect::LoadLibraries]);
 }
+
+fn ok_lib(label: &str, id: &str, sql: &str, src: Option<String>) -> LoadedLibrary {
+    let (kind, trust) = if label == "personal" {
+        (LibraryKind::Personal, TrustState::Personal)
+    } else {
+        (LibraryKind::Shared, TrustState::Untrusted)
+    };
+    let approvals = src
+        .as_deref()
+        .map_or_else(datapack::script::ApprovalsFile::default, |s| {
+            parse_approvals(s).expect("approvals")
+        });
+    let path = PathBuf::from(format!("/{label}/{id}.sql"));
+    let script = LibraryScript {
+        id: id.into(),
+        path,
+        file: Ok(parse_script(sql).expect("script")),
+    };
+    LoadedLibrary {
+        lib: LibraryRef {
+            label: label.into(),
+            dir: PathBuf::from(format!("/{label}")),
+            kind,
+        },
+        scripts: vec![script],
+        trust,
+        approvals,
+        approvals_src: src,
+        approvals_error: None,
+    }
+}
+
+fn two_libs_state() -> State {
+    let mut s = State::new(vec![], App::Studio);
+    let libs = vec![
+        ok_lib("personal", "personal/monthly", "SELECT 1;", None),
+        ok_lib("team", "team/find-person", "SELECT 2;", None),
+    ];
+    let _ = update(&mut s, Message::LibrariesLoaded(libs), Instant::now());
+    s
+}
+
+fn open_browser(s: &mut State) {
+    let args = dbc_app::command::Args::default();
+    let msg = dbc_app::command::to_message(dbc_app::command::CommandId::Scripts, &args).expect("c");
+    assert!(update(s, msg, Instant::now()).is_empty());
+    assert_eq!(s.overlay_kind(), dbc_app::OverlayKind::ScriptBrowser);
+}
+
+#[test]
+fn typing_filters() {
+    use dbc_app::input::{Key, KeyCode};
+    let mut s = two_libs_state();
+    open_browser(&mut s);
+    for ch in ['f', 'p'] {
+        let _ = update(
+            &mut s,
+            Message::Key(Key::plain(KeyCode::Char(ch))),
+            Instant::now(),
+        );
+    }
+    assert!(matches!(
+        &s.overlay,
+        dbc_app::Overlay::ScriptBrowser(b)
+            if b.query == "fp" && b.selected == 0 && b.matches.first() == Some(&1)
+    ));
+    let bs = Message::Key(Key::plain(KeyCode::Backspace));
+    let _ = update(&mut s, bs, Instant::now());
+    assert!(matches!(&s.overlay, dbc_app::Overlay::ScriptBrowser(b) if b.query == "f"));
+    let esc = Message::Key(Key::plain(KeyCode::Esc));
+    let _ = update(&mut s, esc, Instant::now());
+    assert_eq!(s.overlay_kind(), dbc_app::OverlayKind::None);
+}
+
+#[test]
+fn enter_opens_tab_with_origin() {
+    use datagear::{AccessMode, sql::SqlDialect};
+    use datapack::script::{load_script, prepare};
+    use dbc_app::editor::TabOrigin;
+    use dbc_app::input::{Key, KeyCode};
+    let mut s = two_libs_state();
+    open_browser(&mut s);
+    let _ = update(
+        &mut s,
+        Message::Key(Key::plain(KeyCode::Down)),
+        Instant::now(),
+    );
+    let enter = Message::Key(Key::plain(KeyCode::Enter));
+    assert!(update(&mut s, enter.clone(), Instant::now()).is_empty());
+    assert_eq!(s.overlay_kind(), dbc_app::OverlayKind::None);
+    let tab = &s.editor.tabs[s.editor.active];
+    let expected = TabOrigin::Script {
+        id: "team/find-person".into(),
+        path: "/team/team/find-person.sql".into(),
+        approved_fps: vec![],
+    };
+    assert_eq!(tab.origin, expected);
+    assert_eq!(tab.editor.buffer.text(), "SELECT 2;");
+
+    let (sql, d) = ("SELECT 42;", SqlDialect::postgres());
+    let fp = prepare(load_script(sql, &d).expect("load"), &d)
+        .expect("prep")
+        .fingerprint()
+        .clone();
+    let appr = format!(
+        "[[approval]]\nscript = \"a.sql\"\nfingerprint = \"{fp}\"\nmodes = [\"view\"]\n\
+         connections = [\"prod\"]\napproved_by = \"Alice\"\napproved_at = 2026-12-10T00:00:00Z\n"
+    );
+    let mut c = State::new(vec![], App::Studio);
+    c.conn = dbc_app::Conn::Connected(dbc_app::ConnInfo {
+        profile: "prod".into(),
+        driver: "postgres".into(),
+        environment: Some("prod".into()),
+        mode: AccessMode::View,
+        max_mode: AccessMode::Admin,
+    });
+    let p = ok_lib("personal", "personal/a", sql, Some(appr));
+    let _ = update(&mut c, Message::LibrariesLoaded(vec![p]), Instant::now());
+    open_browser(&mut c);
+    let _ = update(&mut c, enter, Instant::now());
+    assert_eq!(
+        c.editor.tabs[c.editor.active].origin,
+        TabOrigin::Script {
+            id: "personal/a".into(),
+            path: "/personal/personal/a.sql".into(),
+            approved_fps: vec![fp],
+        }
+    );
+}
+
+#[test]
+fn errored_script_cannot_open() {
+    use dbc_app::input::{Key, KeyCode};
+    let mut s = State::new(vec![], App::Studio);
+    let err = "invalid script header: missing field `name` (line 2)";
+    let mut p = ok_lib("personal", "personal/broken", "SELECT 1;", None);
+    p.scripts[0].file = Err(err.into());
+    let _ = update(&mut s, Message::LibrariesLoaded(vec![p]), Instant::now());
+    open_browser(&mut s);
+    let tabs = s.editor.tabs.len();
+    let enter = Message::Key(Key::plain(KeyCode::Enter));
+    assert!(update(&mut s, enter, Instant::now()).is_empty());
+    assert_eq!(s.overlay_kind(), dbc_app::OverlayKind::ScriptBrowser);
+    assert_eq!(s.editor.tabs.len(), tabs);
+    assert!(
+        s.status
+            .message
+            .as_ref()
+            .expect("notice")
+            .text
+            .contains(err)
+    );
+}
+
+#[test]
+fn reload_scripts_emits_load_libraries() {
+    use dbc_app::command::{self, Args, CommandId};
+    let mut s = State::new(vec![], App::Studio);
+    let msg = command::to_message(CommandId::ReloadScripts, &Args::default()).expect("reload");
+    assert_eq!(
+        update(&mut s, msg, Instant::now()),
+        vec![Effect::LoadLibraries]
+    );
+    assert!(s.scripts.loading);
+    assert!(command::spec(CommandId::Scripts).scout);
+    assert!(command::spec(CommandId::ReloadScripts).scout);
+}
