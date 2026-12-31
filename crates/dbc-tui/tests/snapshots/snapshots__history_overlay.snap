@@ -1,0 +1,28 @@
+---
+source: crates/dbc-tui/tests/snapshots.rs
+expression: "render(&s, 100, 24).1"
+---
+┌ Connections ───────────────┐┌ Editor ────────────────────────────────────────────────────────────┐
+│  dev [dev]                 ││ Scratch 1                                                          │
+│● prod [prod]               ││ 1                                                                  │
+│                            ││                                                                    │
+│                            ││                                                                    │
+│                            ││                                                                    │
+│                            ││                                                                    │
+│                            ││                                                                    │
+└───┌ History ─────────────────────────────────────────────────────────────────────────────────┐   │
+┌ Sc│/                                                                                         │   │
+│No │2026-12-10T14:22:05Z prod EDIT APPROVED ok 14 rows DELETE FROM sessions                   │   │
+│   │2026-12-10T14:20:00Z prod VIEW APPROVED · UNVERIFIED ok 0 rows DO $$ BEGIN PERFORM 1; END │   │
+│   │2026-12-10T14:15:30Z prod VIEW denied DROP TABLE audit_log;                               │───┘
+│   │2026-12-10T14:10:12Z staging VIEW error SELECT * FROM missing_table;                      │───┐
+│   └──────────────────────────────────────────────────────────────────────────────────────────┘   │
+│                            ││                                                                    │
+│                            ││                                                                    │
+│                            ││                                                                    │
+│                            ││                                                                    │
+│                            ││                                                                    │
+│                            ││                                                                    │
+│                            ││                                                                    │
+└────────────────────────────┘└────────────────────────────────────────────────────────────────────┘
+ VIEW   NORMAL  prod [prod]

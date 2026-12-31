@@ -12,6 +12,7 @@ use datapack::script::all_effective_approvals;
 use crate::command;
 use crate::editor::{EditorMsg, TabOrigin};
 use crate::effect::Effect;
+use crate::history::HistoryOverlayState;
 use crate::input::{Key, KeyCode};
 use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolution};
 use crate::message::{GridMsg, Message, ModeChangeReason, PasteSpec};
@@ -144,6 +145,11 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::ClipboardFailed { paste } => handle_clipboard_failed(state, paste, now),
         Message::ReplayVimKeys(keys) => replay_vim_keys(state, keys, now),
         Message::Ex(cmd) => handle_ex(state, &cmd, now),
+        Message::OpenHistory => vec![Effect::LoadHistory],
+        Message::HistoryLoaded(entries) => {
+            state.overlay = Overlay::History(HistoryOverlayState::new(entries));
+            Vec::new()
+        }
     }
 }
 
@@ -772,6 +778,7 @@ fn apply_resolution(
     true
 }
 
+#[allow(clippy::too_many_lines)]
 fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
     let mut effects = flush_expired_pending(state, now);
     if matches!(state.overlay, Overlay::ScriptBrowser(_)) {
@@ -794,6 +801,10 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
         let fx = crate::scripts::varform::handle_key(state, key, now);
         clear_approval_if_script_started(state, &fx);
         effects.extend(fx);
+        return effects;
+    }
+    if matches!(state.overlay, Overlay::History(_)) {
+        crate::history::handle_key(state, key);
         return effects;
     }
     if matches!(state.overlay, Overlay::Info { .. }) {

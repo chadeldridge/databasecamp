@@ -109,6 +109,8 @@ pub enum Effect {
         /// Editor tab being saved.
         tab: TabId,
     },
+    /// Load recent query history entries from disk.
+    LoadHistory,
 }
 
 impl PartialEq for Effect {
@@ -118,7 +120,8 @@ impl PartialEq for Effect {
             (Self::Connect { profile: a }, Self::Connect { profile: b }) => a == b,
             (Self::Disconnect, Self::Disconnect) | (Self::Cancel, Self::Cancel)
             | (Self::LoadSchema, Self::LoadSchema) | (Self::Tick, Self::Tick)
-            | (Self::Quit, Self::Quit) | (Self::LoadLibraries, Self::LoadLibraries) => true,
+            | (Self::Quit, Self::Quit) | (Self::LoadLibraries, Self::LoadLibraries)
+            | (Self::LoadHistory, Self::LoadHistory) => true,
             (Self::RunAdhoc { text: a, opts: ao }, Self::RunAdhoc { text: b, opts: bo }) => a == b && ao == bo,
             (Self::SwitchMode { to: a }, Self::SwitchMode { to: b }) => a == b,
             (Self::SetIdleRevert(a), Self::SetIdleRevert(b)) => a == b,

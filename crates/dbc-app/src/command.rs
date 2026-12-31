@@ -79,6 +79,7 @@ pub enum CommandId {
     RunScript,
     TrustLibrary,
     UntrustLibrary,
+    History,
 }
 
 /// Expected kind for a command argument.
@@ -281,6 +282,7 @@ pub static REGISTRY: &[CommandSpec] = {
         cmd(I::RunScript, "run-script", &[], "Run a saved script", Always, ARG_OPT_SCRIPT, false, &[], true),
         cmd(I::TrustLibrary, "trust-library", &[], "Review and trust a script library", Always, ARG_LIB_LABEL, false, &[], true),
         cmd(I::UntrustLibrary, "untrust-library", &[], "Remove trust for a script library", Always, ARG_LIB_TARGET, false, &[], true),
+        cmd(I::History, "history", &[], "Browse query history", Always, &[], false, &[], true),
     ]
 };
 
@@ -422,6 +424,7 @@ fn simple_message(id: CommandId) -> Option<Message> {
         I::RunChoiceConfirm => M::RunChoiceConfirm, I::RunChoiceCancel => M::RunChoiceCancel,
         I::PaneSearchOpen => M::PaneSearchOpen, I::PaneSearchNext => M::PaneSearchNext, I::PaneSearchPrev => M::PaneSearchPrev,
         I::Scripts => M::OpenScriptBrowser, I::ReloadScripts => M::ReloadScripts,
+        I::History => M::OpenHistory,
         _ => return None,
     })
 }

@@ -10,6 +10,7 @@ use datapack::session::ApprovalUsed;
 pub use crate::connections::ConnectionsState;
 use crate::editor::{EditorTabs, TabId, TabOrigin};
 pub use crate::grid::GridState;
+pub use crate::history::HistoryOverlayState;
 use crate::input::Key;
 use crate::keymap::{Args, CommandId, Keymap};
 use crate::mode::{StatusView, confirm_prompt, mode_badge};
@@ -58,6 +59,8 @@ pub enum OverlayKind {
     Trust,
     /// Saved-script variable input form overlay.
     VarForm,
+    /// Query history browser overlay.
+    History,
 }
 
 /// Active modal overlay, if any.
@@ -87,6 +90,8 @@ pub enum Overlay {
     Trust(TrustReviewState),
     /// Saved-script variable input form overlay.
     VarForm(VarFormState),
+    /// Query history browser overlay.
+    History(HistoryOverlayState),
 }
 
 /// State for the access-mode escalation confirmation overlay.
@@ -429,6 +434,7 @@ impl State {
             Overlay::ScriptBrowser(_) => OverlayKind::ScriptBrowser,
             Overlay::Trust(_) => OverlayKind::Trust,
             Overlay::VarForm(_) => OverlayKind::VarForm,
+            Overlay::History(_) => OverlayKind::History,
         }
     }
 

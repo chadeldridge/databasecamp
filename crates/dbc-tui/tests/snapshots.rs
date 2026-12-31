@@ -603,3 +603,66 @@ fn status_approved_unverified() {
     let (sx, sy) = find_in_buf(&sbuf, 80, 10, "— approval no longer applies").expect("suffix");
     assert_eq!(sbuf[(sx, sy)].fg, Color::Rgb(250, 179, 135));
 }
+
+#[test]
+fn history_overlay_snapshot() {
+    use datapack::history::{HistoryEntry, HistoryOutcome as Ho};
+
+    let rows = [
+        (
+            "2026-12-10T14:22:05Z",
+            "prod",
+            AccessMode::Edit,
+            "DELETE FROM sessions\nWHERE expired_at < NOW();",
+            Some(("Chad Eldridge", true)),
+            Ho::Ok { rows: 14 },
+        ),
+        (
+            "2026-12-10T14:20:00Z",
+            "prod",
+            AccessMode::View,
+            "DO $$ BEGIN PERFORM 1; END $$;",
+            Some(("Alice", false)),
+            Ho::Ok { rows: 0 },
+        ),
+        (
+            "2026-12-10T14:15:30Z",
+            "prod",
+            AccessMode::View,
+            "DROP TABLE audit_log;",
+            None,
+            Ho::Denied {
+                reason: "denied".into(),
+            },
+        ),
+        (
+            "2026-12-10T14:10:12Z",
+            "staging",
+            AccessMode::View,
+            "SELECT * FROM missing_table;",
+            None,
+            Ho::Error {
+                message: "err".into(),
+            },
+        ),
+    ];
+    let entries = rows
+        .into_iter()
+        .map(|(at, c, m, sql, ap, outcome)| HistoryEntry {
+            at: at.into(),
+            connection: c.into(),
+            login_mode: m,
+            sql: sql.into(),
+            script: ap.map(|_| "team/s".into()),
+            fingerprint: ap.map(|_| "sha256:a".into()),
+            approved_by: ap.map(|(b, _)| b.into()),
+            verified: ap.map(|(_, v)| v),
+            vars: Vec::new(),
+            outcome,
+            elapsed_ms: 10,
+        })
+        .collect();
+    let mut s = state_for(Some(AccessMode::View));
+    let _ = update(&mut s, Message::HistoryLoaded(entries), Instant::now());
+    insta::assert_snapshot!("history_overlay", render(&s, 100, 24).1);
+}

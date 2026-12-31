@@ -9,16 +9,19 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use datagear::{AccessMode, Canceller, Dialect, ExecOpts};
 use datapack::config::ConnectionProfile;
 use datapack::guard::App;
+use datapack::history::{
+    HistoryEntry, HistoryOutcome, HistoryStore, HistoryVar, format_utc, history_vars,
+};
 use datapack::script::{
     Fingerprint, LoadedLibrary, TrustStore, all_effective_approvals, library_refs, load_library,
     load_script, personal_library_dir, prepare, read_approvals_src, save_script,
 };
-use datapack::session::{Session, SessionContext};
+use datapack::session::{RunOutcome, Session, SessionContext, SessionError};
 use secrecy::SecretString;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
@@ -33,6 +36,7 @@ const NOT_CONNECTED: &str = "not connected";
 const APPROVALS_CHANGED_MSG: &str =
     "approvals.toml changed while you were reviewing it; review again";
 const MAX_PATH_COMPLETIONS: usize = 200;
+const HISTORY_RECENT_LIMIT: usize = 1000;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Executes [`Effect`]s asynchronously on a Tokio runtime and reports results as [`Message`]s.
@@ -51,6 +55,7 @@ pub struct Runtime {
     clipboard: Arc<StdMutex<Box<dyn Clipboard>>>,
     settings_path: Option<PathBuf>,
     trust_path: Option<PathBuf>,
+    history_path: Option<PathBuf>,
 }
 
 impl fmt::Debug for Runtime {
@@ -80,7 +85,15 @@ impl Runtime {
             clipboard: Arc::new(StdMutex::new(Box::new(SystemClipboard::new()))),
             settings_path: default_settings_path(),
             trust_path: TrustStore::default_path(),
+            history_path: None,
         }
+    }
+
+    /// Overrides the query history file path used for recording and browsing runs.
+    #[must_use]
+    pub fn with_history_path(mut self, path: Option<PathBuf>) -> Self {
+        self.history_path = path;
+        self
     }
 
     /// Overrides the trust store path used for script library trust operations (for tests).
@@ -188,6 +201,7 @@ impl Runtime {
                 text,
                 tab,
             } => self.save_script_file(lib_dir, rel, text, tab, &tx).await,
+            Effect::LoadHistory => self.load_history(&tx).await,
         }
     }
 
@@ -245,9 +259,19 @@ impl Runtime {
             return;
         };
 
-        let before = active.mode();
-        let res = active.run_adhoc(text, opts, Instant::now()).await;
+        let (before, started) = (active.mode(), Instant::now());
+        let res = active.run_adhoc(text, opts, started).await;
         let after = active.mode();
+        let entry = active.profile().history.then(|| {
+            build_history_entry(
+                &active.profile().name,
+                after,
+                text.to_owned(),
+                None,
+                &res,
+                started.elapsed(),
+            )
+        });
         drop(guard);
 
         if after != before {
@@ -260,7 +284,7 @@ impl Runtime {
             Ok(outcome) => Message::RunFinished(outcome),
             Err(err) => Message::RunFailed(err.to_string()),
         };
-        let _ = tx.send(msg);
+        self.finish_with_history(tx, msg, entry).await;
     }
 
     async fn run_script(
@@ -271,12 +295,12 @@ impl Runtime {
         opts: ExecOpts,
         tx: &mpsc::UnboundedSender<Message>,
     ) {
-        let res = self.exec_script(path, &inputs, opts, tx).await;
+        let (res, entry) = self.exec_script(&script_id, path, &inputs, opts, tx).await;
         let msg = match res {
             Ok(outcome) => Message::ScriptRunFinished { script_id, outcome },
             Err(error) => Message::ScriptRunFailed { script_id, error },
         };
-        let _ = tx.send(msg);
+        self.finish_with_history(tx, msg, entry).await;
     }
 
     fn check_script(
@@ -304,14 +328,17 @@ impl Runtime {
 
     async fn exec_script(
         &self,
+        script_id: &str,
         path: PathBuf,
         inputs: &BTreeMap<String, SecretString>,
         opts: ExecOpts,
         tx: &mpsc::UnboundedSender<Message>,
-    ) -> Result<datapack::session::RunOutcome, String> {
-        let dialect = self.dialect().ok_or_else(|| NOT_CONNECTED.to_owned())?;
+    ) -> (Result<RunOutcome, String>, Option<HistoryEntry>) {
+        let Some(dialect) = self.dialect() else {
+            return (Err(NOT_CONNECTED.to_owned()), None);
+        };
         let (sp, tp) = (self.settings_path.clone(), self.trust_path.clone());
-        let (prepared, approvals) = tokio::task::spawn_blocking(move || {
+        let prep = tokio::task::spawn_blocking(move || {
             let src =
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let (libs, _) = load_all_libraries(sp.as_deref(), tp.as_deref());
@@ -320,14 +347,37 @@ impl Runtime {
             Ok::<_, String>((prepared, all_effective_approvals(&libs)))
         })
         .await
-        .map_err(|e| format!("script load task failed: {e}"))??;
+        .map_err(|e| format!("script load task failed: {e}"))
+        .and_then(|inner| inner);
+        let (prepared, approvals) = match prep {
+            Ok(pair) => pair,
+            Err(err) => return (Err(err), None),
+        };
         let mut guard = self.session.lock().await;
-        let active = guard.as_mut().ok_or_else(|| NOT_CONNECTED.to_owned())?;
-        let before = active.mode();
+        let Some(active) = guard.as_mut() else {
+            return (Err(NOT_CONNECTED.to_owned()), None);
+        };
+        let (before, started) = (active.mode(), Instant::now());
         let res = active
-            .run_script(&prepared, inputs, &approvals, opts, Instant::now())
+            .run_script(&prepared, inputs, &approvals, opts, started)
             .await;
         let after = active.mode();
+        let entry = active.profile().history.then(|| {
+            let vars = history_vars(&prepared.script().file.vars, inputs);
+            let meta = (
+                script_id.to_owned(),
+                prepared.fingerprint().to_string(),
+                vars,
+            );
+            build_history_entry(
+                &active.profile().name,
+                after,
+                prepared.sql().to_owned(),
+                Some(meta),
+                &res,
+                started.elapsed(),
+            )
+        });
         drop(guard);
         if after != before {
             let _ = tx.send(Message::ModeChanged {
@@ -335,7 +385,48 @@ impl Runtime {
                 reason: ModeChangeReason::IdleRevert,
             });
         }
-        res.map_err(|e| e.to_string())
+        (res.map_err(|e| e.to_string()), entry)
+    }
+
+    async fn finish_with_history(
+        &self,
+        tx: &mpsc::UnboundedSender<Message>,
+        msg: Message,
+        entry: Option<HistoryEntry>,
+    ) {
+        let write_err = match (self.history_path.clone(), entry) {
+            (Some(path), Some(e)) => {
+                match tokio::task::spawn_blocking(move || HistoryStore::open(path).append(&e)).await
+                {
+                    Ok(Ok(())) => None,
+                    Ok(Err(err)) => Some(format!("history write failed: {err}")),
+                    Err(err) => Some(format!("history write task failed: {err}")),
+                }
+            }
+            _ => None,
+        };
+        let _ = tx.send(msg);
+        if let Some(err) = write_err {
+            let _ = tx.send(Message::SetStatus(err));
+        }
+    }
+
+    async fn load_history(&self, tx: &mpsc::UnboundedSender<Message>) {
+        let Some(path) = self.history_path.clone() else {
+            let _ = tx.send(Message::HistoryLoaded(Vec::new()));
+            return;
+        };
+        let res = tokio::task::spawn_blocking(move || {
+            HistoryStore::open(path).recent(HISTORY_RECENT_LIMIT)
+        })
+        .await
+        .map_err(|e| format!("history load task failed: {e}"))
+        .and_then(|r| r.map_err(|e| format!("failed to read history: {e}")));
+        let entries = res.unwrap_or_else(|err| {
+            let _ = tx.send(Message::SetStatus(err));
+            Vec::new()
+        });
+        let _ = tx.send(Message::HistoryLoaded(entries));
     }
 
     async fn cancel(&self) {
@@ -606,6 +697,70 @@ impl Runtime {
                 let _ = tx.send(Message::TrustFailed(format!("untrust task failed: {err}")));
             }
         }
+    }
+}
+
+fn build_history_entry(
+    connection: &str,
+    mode: AccessMode,
+    sql: String,
+    script: Option<(String, String, Vec<HistoryVar>)>,
+    res: &Result<RunOutcome, SessionError>,
+    elapsed: Duration,
+) -> HistoryEntry {
+    let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+    let (login_mode, approved_by, verified, outcome, elapsed_ms) = match res {
+        Ok(out) => {
+            let rows = out.results.iter().fold(0_u64, |acc, r| {
+                let n = r.total_rows.or(r.rows_affected);
+                acc.saturating_add(
+                    n.unwrap_or_else(|| u64::try_from(r.rows.len()).unwrap_or(u64::MAX)),
+                )
+            });
+            let (by, ver) = out.approval.as_ref().map_or((None, None), |a| {
+                (Some(a.approved_by.clone()), Some(a.verified))
+            });
+            (
+                out.login_mode,
+                by,
+                ver,
+                HistoryOutcome::Ok { rows },
+                ms(out.elapsed),
+            )
+        }
+        Err(SessionError::Denied(d)) => (
+            mode,
+            None,
+            None,
+            HistoryOutcome::Denied {
+                reason: d.to_string(),
+            },
+            ms(elapsed),
+        ),
+        Err(err) => (
+            mode,
+            None,
+            None,
+            HistoryOutcome::Error {
+                message: err.to_string(),
+            },
+            ms(elapsed),
+        ),
+    };
+    let (script_id, fingerprint, vars) =
+        script.map_or((None, None, Vec::new()), |(s, f, v)| (Some(s), Some(f), v));
+    HistoryEntry {
+        at: format_utc(SystemTime::now()),
+        connection: connection.to_owned(),
+        login_mode,
+        sql,
+        script: script_id,
+        fingerprint,
+        approved_by,
+        verified,
+        vars,
+        outcome,
+        elapsed_ms,
     }
 }
 

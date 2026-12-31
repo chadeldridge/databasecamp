@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use datagear::{AccessMode, SchemaTree};
+use datapack::history::HistoryEntry;
 use datapack::script::LoadedLibrary;
 use datapack::session::RunOutcome;
 
@@ -292,4 +293,8 @@ pub enum Message {
     ScriptSaved { tab: TabId, id: String },
     /// Runtime result: saving a script failed.
     ScriptSaveFailed { tab: TabId, error: String },
+    /// Open the query history browser overlay.
+    OpenHistory,
+    /// Runtime result: recent query history entries loaded from disk.
+    HistoryLoaded(Vec<HistoryEntry>),
 }
