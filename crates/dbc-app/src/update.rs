@@ -20,8 +20,8 @@ use crate::palette::ex::{self, ExCommand, ExCtx, SubstituteConfirmState, substit
 use crate::palette::{PaletteForm, PaletteState, cmdline, rank_commands};
 use crate::scripts::browser::{self, ScriptBrowserState};
 use crate::state::{
-    ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice, RunChoiceState,
-    RunState, State,
+    ApprovalBadge, ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice,
+    RunChoiceState, RunState, State,
 };
 use crate::vim::registers::{Register, RegisterKind};
 use crate::vim::{self, ClipboardPolicy, VimMode, VimOutcome};
@@ -29,6 +29,7 @@ use crate::vim::{self, ClipboardPolicy, VimMode, VimOutcome};
 const ALREADY_RUNNING_MSG: &str = "a query is already running — F8 cancels";
 const SCOUT_LOCKED_MSG: &str = "DataScout is locked to VIEW";
 const CLIPBOARD_UNAVAILABLE_MSG: &str = "clipboard unavailable; used the unnamed register";
+const SCRIPT_CHECK_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Applies `msg` to `state` at monotonic time `now` and returns any effects to run.
 ///
@@ -46,7 +47,8 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::TrustFailed(_)
         | Message::RunScript(_)
         | Message::ScriptRunFinished { .. }
-        | Message::ScriptRunFailed { .. } => handle_scripts_msg(state, msg, now),
+        | Message::ScriptRunFailed { .. }
+        | Message::ScriptChecked { .. } => handle_scripts_msg(state, msg, now),
         Message::Quit => {
             state.quit = true;
             if matches!(state.run, RunState::Running { .. }) {
@@ -64,6 +66,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::Key(key) => handle_key(state, key, now),
         Message::Tick(tick_now) => {
             let mut effects = flush_expired_pending(state, tick_now);
+            effects.extend(flush_dirty_scripts(state, tick_now));
             if !state.quit && matches!(state.conn, Conn::Connected(_)) {
                 effects.push(Effect::Tick);
             }
@@ -86,7 +89,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
             }
             Vec::new()
         }
-        Message::Editor(editor_msg) => apply_editor_msg(state, editor_msg),
+        Message::Editor(editor_msg) => apply_editor_msg(state, editor_msg, now),
         Message::Tabs(tabs_msg) => {
             leave_vim_insert(state);
             state.editor.apply(tabs_msg);
@@ -175,17 +178,32 @@ fn handle_scripts_msg(state: &mut State, msg: Message, now: Instant) -> Vec<Effe
             state.status.set_error(err);
             Vec::new()
         }
-        Message::RunScript(arg) => crate::scripts::varform::open_or_run(state, arg.as_deref(), now),
+        Message::RunScript(arg) => {
+            let fx = crate::scripts::varform::open_or_run(state, arg.as_deref(), now);
+            clear_approval_if_script_started(state, &fx);
+            fx
+        }
         Message::ScriptRunFinished { outcome, .. } => {
             state.run = RunState::Idle;
+            let badge = outcome.approval.as_ref().map(ApprovalBadge::from_approval);
             state.grid.set_results(outcome);
             state.status.clear();
+            state.status.approval = badge;
             Vec::new()
         }
         Message::ScriptRunFailed { error, .. } => {
             state.run = RunState::Idle;
             state.grid.error = Some(error.clone());
+            state.status.approval = None;
             state.status.set_error(error);
+            Vec::new()
+        }
+        Message::ScriptChecked { tab, check } => {
+            if let Some(t) = state.editor.tabs.iter_mut().find(|t| t.id == tab)
+                && t.dirty_since.is_none()
+            {
+                t.check = check;
+            }
             Vec::new()
         }
         _ => Vec::new(),
@@ -471,8 +489,9 @@ fn apply_register_put(
     effects
 }
 
-fn apply_editor_msg(state: &mut State, msg: crate::editor::EditorMsg) -> Vec<Effect> {
+fn apply_editor_msg(state: &mut State, msg: crate::editor::EditorMsg, now: Instant) -> Vec<Effect> {
     use crate::editor::EditorMsg::{Redo, Undo};
+    let edited = is_editor_buffer_edit(&msg);
     let clamp =
         state.vim_mode() && state.vim.mode() == VimMode::Normal && matches!(msg, Undo(_) | Redo(_));
     state.editor.current_mut().apply(msg);
@@ -482,7 +501,64 @@ fn apply_editor_msg(state: &mut State, msg: crate::editor::EditorMsg) -> Vec<Eff
         let c = vim::motion::clamp_normal_cursor(b, b.char_to_line(cur), cur);
         b.set_cursor(c, None);
     }
+    if edited {
+        mark_active_tab_edited(state, now);
+    }
     Vec::new()
+}
+
+const fn is_editor_buffer_edit(msg: &EditorMsg) -> bool {
+    matches!(
+        msg,
+        EditorMsg::Insert(_)
+            | EditorMsg::Newline
+            | EditorMsg::Tab
+            | EditorMsg::Backspace
+            | EditorMsg::Delete
+            | EditorMsg::Cut
+            | EditorMsg::Paste
+            | EditorMsg::Undo(_)
+            | EditorMsg::Redo(_)
+            | EditorMsg::Edit(_)
+    )
+}
+
+fn clear_approval_if_script_started(state: &mut State, effects: &[Effect]) {
+    if effects
+        .iter()
+        .any(|e| matches!(e, Effect::RunScript { .. }))
+    {
+        state.status.approval = None;
+    }
+}
+
+fn mark_active_tab_edited(state: &mut State, now: Instant) {
+    state.status.approval = None;
+    let tab = &mut state.editor.tabs[state.editor.active];
+    if matches!(tab.origin, TabOrigin::Script { .. }) {
+        tab.dirty_since = Some(now);
+    }
+}
+
+fn flush_dirty_scripts(state: &mut State, now: Instant) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    for tab in &mut state.editor.tabs {
+        if let Some(since) = tab.dirty_since
+            && now.saturating_duration_since(since) >= SCRIPT_CHECK_DEBOUNCE
+        {
+            tab.dirty_since = None;
+            let approved_fps = match &tab.origin {
+                TabOrigin::Script { approved_fps, .. } => approved_fps.clone(),
+                TabOrigin::Scratch | TabOrigin::File(_) => continue,
+            };
+            effects.push(Effect::CheckScript {
+                tab: tab.id,
+                text: tab.editor.buffer.text(),
+                approved_fps,
+            });
+        }
+    }
+    effects
 }
 
 fn handle_grid_msg(state: &mut State, msg: GridMsg) -> Vec<Effect> {
@@ -613,7 +689,9 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
         return effects;
     }
     if matches!(state.overlay, Overlay::VarForm(_)) {
-        effects.extend(crate::scripts::varform::handle_key(state, key, now));
+        let fx = crate::scripts::varform::handle_key(state, key, now);
+        clear_approval_if_script_started(state, &fx);
+        effects.extend(fx);
         return effects;
     }
     if matches!(state.overlay, Overlay::Info { .. }) {
@@ -1415,6 +1493,7 @@ fn handle_conn_lifecycle(state: &mut State, msg: Message) -> Vec<Effect> {
         Message::Connected(info) => {
             state.conn = Conn::Connected(info);
             state.schema.loading = true;
+            state.status.approval = None;
             state.status.clear();
             vec![Effect::LoadSchema]
         }
@@ -1427,6 +1506,7 @@ fn handle_conn_lifecycle(state: &mut State, msg: Message) -> Vec<Effect> {
             state.conn = Conn::Disconnected;
             state.run = RunState::Idle;
             state.schema.clear();
+            state.status.approval = None;
             if matches!(state.overlay, Overlay::Confirm(_)) {
                 state.overlay = Overlay::None;
             }
@@ -1485,6 +1565,7 @@ fn dialect_of(conn: &Conn) -> Option<&str> {
 
 fn start_run(state: &mut State, text: String, now: Instant) -> Vec<Effect> {
     state.run = RunState::Running { started: now };
+    state.status.approval = None;
     state.status.clear();
     let opts = ExecOpts {
         max_rows: state.settings.max_rows,
@@ -1550,6 +1631,7 @@ fn handle_run_lifecycle(state: &mut State, msg: Message, now: Instant) -> Vec<Ef
         Message::RunFailed(err) => {
             state.run = RunState::Idle;
             state.grid.error = Some(err.clone());
+            state.status.approval = None;
             state.status.set_error(err);
             Vec::new()
         }

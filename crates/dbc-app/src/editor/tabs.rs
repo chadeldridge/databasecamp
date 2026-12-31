@@ -1,12 +1,18 @@
 //! Browser-style SQL editor tab collection with closed-tab reopen stack.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use datapack::script::Fingerprint;
 
 use crate::editor::edit::EditorState;
+use crate::state::ScriptCheck;
 
 const MAX_CLOSED_TABS: usize = 20;
+
+/// Suffix appended to script tab titles when edits invalidate their opening approvals.
+pub const STALE_APPROVAL_SUFFIX: &str = " — approval no longer applies";
 
 /// Unique identifier for an open or recently closed editor tab.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -42,6 +48,22 @@ pub struct Tab {
     pub origin: TabOrigin,
     /// Buffer, clipboard, and scroll state for this tab.
     pub editor: EditorState,
+    /// Monotonic timestamp of the latest un-checked edit on a `Script` tab.
+    pub dirty_since: Option<Instant>,
+    /// Result of the latest background approval-fingerprint check.
+    pub check: ScriptCheck,
+}
+
+impl Tab {
+    /// Returns the tab title with `" — approval no longer applies"` when [`Self::check`] is stale.
+    #[must_use]
+    pub fn display_title(&self) -> Cow<'_, str> {
+        if self.check == ScriptCheck::NoLongerApplies {
+            Cow::Owned(format!("{}{STALE_APPROVAL_SUFFIX}", self.title))
+        } else {
+            Cow::Borrowed(&self.title)
+        }
+    }
 }
 
 /// Tab management intents routed to [`EditorTabs`].
@@ -84,6 +106,8 @@ impl EditorTabs {
                 title: "Scratch 1".to_string(),
                 origin: TabOrigin::Scratch,
                 editor: EditorState::new(),
+                dirty_since: None,
+                check: ScriptCheck::NoApprovals,
             }],
             active: 0,
             closed: Vec::new(),
@@ -99,6 +123,8 @@ impl EditorTabs {
             title,
             origin,
             editor: EditorState::from_text(text),
+            dirty_since: None,
+            check: ScriptCheck::NoApprovals,
         });
         self.active = self.tabs.len() - 1;
         id
@@ -184,6 +210,8 @@ impl EditorTabs {
             title: format!("Scratch {}", id.0),
             origin: TabOrigin::Scratch,
             editor: EditorState::new(),
+            dirty_since: None,
+            check: ScriptCheck::NoApprovals,
         }
     }
 

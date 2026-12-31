@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use datagear::AccessMode;
 use datapack::config::ConnectionProfile;
 use datapack::guard::App;
+use datapack::session::ApprovalUsed;
 
 pub use crate::connections::ConnectionsState;
 use crate::editor::{EditorTabs, TabId, TabOrigin};
@@ -194,11 +195,57 @@ pub struct StatusMessage {
     pub text: String,
 }
 
+/// Approval indicator shown in the status bar while a script run's results are displayed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ApprovalBadge {
+    /// Approved run whose statements were verified against the declared effects.
+    Approved,
+    /// Approved run containing at least one statement whose effect could not be verified.
+    ApprovedUnverified,
+}
+
+impl ApprovalBadge {
+    /// Converts a session [`ApprovalUsed`] record into its status-bar badge.
+    #[must_use]
+    pub const fn from_approval(approval: &ApprovalUsed) -> Self {
+        if approval.verified {
+            Self::Approved
+        } else {
+            Self::ApprovedUnverified
+        }
+    }
+
+    /// Exact uppercase label displayed in the status bar.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Approved => "APPROVED",
+            Self::ApprovedUnverified => "APPROVED · UNVERIFIED",
+        }
+    }
+}
+
+/// Result of re-checking an edited script tab against its opening approvals.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum ScriptCheck {
+    /// Script had no matching approvals when opened, or no active session dialect.
+    #[default]
+    NoApprovals,
+    /// Re-prepared buffer fingerprint still matches an opening approval.
+    Applies,
+    /// Script had opening approvals, but the edited buffer no longer matches any of them.
+    NoLongerApplies,
+    /// Buffer failed to parse or prepare against the active dialect.
+    Invalid(String),
+}
+
 /// Status-line state.
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
 pub struct StatusLine {
     /// Currently displayed status message, if any.
     pub message: Option<StatusMessage>,
+    /// Approval badge for the currently displayed run results, if any.
+    pub approval: Option<ApprovalBadge>,
 }
 
 impl StatusLine {
@@ -410,6 +457,7 @@ impl State {
         StatusView {
             mode,
             vim: self.vim_label(),
+            approval: self.status.approval,
             connection,
             environment,
             running,

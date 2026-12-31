@@ -15,18 +15,19 @@ use datagear::{AccessMode, Canceller, Dialect, ExecOpts};
 use datapack::config::ConnectionProfile;
 use datapack::guard::App;
 use datapack::script::{
-    LoadedLibrary, TrustStore, all_effective_approvals, library_refs, load_library, load_script,
-    personal_library_dir, prepare, read_approvals_src,
+    Fingerprint, LoadedLibrary, TrustStore, all_effective_approvals, library_refs, load_library,
+    load_script, personal_library_dir, prepare, read_approvals_src,
 };
 use datapack::session::{Session, SessionContext};
 use secrecy::SecretString;
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
+use crate::editor::TabId;
 use crate::effect::Effect;
 use crate::message::{Message, ModeChangeReason};
 use crate::settings::{Settings, default_settings_path, parse_settings, render_settings};
-use crate::state::ConnInfo;
+use crate::state::{ConnInfo, ScriptCheck};
 
 const NOT_CONNECTED: &str = "not connected";
 const APPROVALS_CHANGED_MSG: &str =
@@ -176,6 +177,11 @@ impl Runtime {
                 inputs,
                 opts,
             } => self.run_script(script_id, path, inputs, opts, &tx).await,
+            Effect::CheckScript {
+                tab,
+                text,
+                approved_fps,
+            } => self.check_script(tab, &text, &approved_fps, &tx),
         }
     }
 
@@ -265,6 +271,29 @@ impl Runtime {
             Err(error) => Message::ScriptRunFailed { script_id, error },
         };
         let _ = tx.send(msg);
+    }
+
+    fn check_script(
+        &self,
+        tab: TabId,
+        text: &str,
+        approved_fps: &[Fingerprint],
+        tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        let check = match self.dialect() {
+            None => ScriptCheck::NoApprovals,
+            Some(dialect) => match load_script(text, dialect.as_ref())
+                .and_then(|loaded| prepare(loaded, dialect.as_ref()))
+            {
+                Ok(prepared) if approved_fps.contains(prepared.fingerprint()) => {
+                    ScriptCheck::Applies
+                }
+                Ok(_) if !approved_fps.is_empty() => ScriptCheck::NoLongerApplies,
+                Ok(_) => ScriptCheck::NoApprovals,
+                Err(err) => ScriptCheck::Invalid(err.to_string()),
+            },
+        };
+        let _ = tx.send(Message::ScriptChecked { tab, check });
     }
 
     async fn exec_script(
