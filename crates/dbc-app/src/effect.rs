@@ -98,6 +98,17 @@ pub enum Effect {
         text: String,
         approved_fps: Vec<Fingerprint>,
     },
+    /// Save an editor tab's text into a script library on disk.
+    SaveScript {
+        /// Root directory of the target script library.
+        lib_dir: PathBuf,
+        /// Relative `.sql` path inside `lib_dir`.
+        rel: PathBuf,
+        /// Buffer text to write.
+        text: String,
+        /// Editor tab being saved.
+        tab: TabId,
+    },
 }
 
 impl PartialEq for Effect {
@@ -126,6 +137,7 @@ impl PartialEq for Effect {
             (Self::CheckScript { tab: at, text: ax, approved_fps: af }, Self::CheckScript { tab: bt, text: bx, approved_fps: bf }) => {
                 at == bt && ax == bx && af == bf
             }
+            (Self::SaveScript { lib_dir: al, rel: ar, text: at, tab: atab }, Self::SaveScript { lib_dir: bl, rel: br, text: bt, tab: btab }) => al == bl && ar == br && at == bt && atab == btab,
             _ => false,
         }
     }
