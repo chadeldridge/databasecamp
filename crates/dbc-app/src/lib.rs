@@ -46,7 +46,7 @@ pub use history::HistoryOverlayState;
 pub use message::{Message, ModeChangeReason};
 pub use mode::{MODE_DISCLAIMER, ModeBadge, StatusView, Tone, mode_badge};
 pub use runtime::Runtime;
-pub use scripts::{ScriptBrowserState, ScriptsState};
+pub use scripts::{ApproveField, ApproveState, SAFEGUARD_NOTICE, ScriptBrowserState, ScriptsState};
 pub use state::{
     ApprovalBadge, ConfirmState, Conn, ConnInfo, Focus, Level, Overlay, OverlayKind, PaneSearch,
     RunChoice, RunChoiceState, RunState, ScriptCheck, State, StatusLine, StatusMessage,

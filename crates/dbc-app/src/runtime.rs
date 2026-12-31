@@ -18,8 +18,9 @@ use datapack::history::{
     HistoryEntry, HistoryOutcome, HistoryStore, HistoryVar, format_utc, history_vars,
 };
 use datapack::script::{
-    Fingerprint, LoadedLibrary, TrustStore, all_effective_approvals, library_refs, load_library,
-    load_script, personal_library_dir, prepare, read_approvals_src, save_script,
+    Fingerprint, LoadedLibrary, TrustStore, add_approval, all_effective_approvals, library_refs,
+    load_library, load_script, personal_library_dir, prepare, read_approvals_src, revoke_approvals,
+    save_script,
 };
 use datapack::session::{RunOutcome, Session, SessionContext, SessionError};
 use secrecy::SecretString;
@@ -29,6 +30,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use crate::editor::TabId;
 use crate::effect::Effect;
 use crate::message::{Message, ModeChangeReason};
+use crate::scripts::{ApproveField, ApproveState};
 use crate::settings::{Settings, default_settings_path, parse_settings, render_settings};
 use crate::state::{ConnInfo, ScriptCheck};
 
@@ -202,6 +204,9 @@ impl Runtime {
                 tab,
             } => self.save_script_file(lib_dir, rel, text, tab, &tx).await,
             Effect::LoadHistory => self.load_history(&tx).await,
+            Effect::PrepareApproval { .. }
+            | Effect::WriteApproval { .. }
+            | Effect::RevokeApproval { .. } => self.handle_approval(effect, &tx).await,
         }
     }
 
@@ -698,6 +703,94 @@ impl Runtime {
             }
         }
     }
+
+    async fn handle_approval(&self, effect: Effect, tx: &mpsc::UnboundedSender<Message>) {
+        use Effect::{PrepareApproval, RevokeApproval, WriteApproval};
+        let d = self.dialect();
+        let res = tokio::task::spawn_blocking(move || match effect {
+            PrepareApproval {
+                tab,
+                script_id,
+                path,
+                lib_dir,
+                profile,
+                environment,
+                mode,
+            } => {
+                let d = d.ok_or_else(|| (Some(tab), NOT_CONNECTED.into()))?;
+                let src = std::fs::read_to_string(&path)
+                    .map_err(|e| (Some(tab), format!("{}: {e}", path.display())))?;
+                let p = load_script(&src, d.as_ref())
+                    .and_then(|l| prepare(l, d.as_ref()))
+                    .map_err(|e| (Some(tab), e.to_string()))?;
+                Ok(Message::ApprovalPrepared(ApproveState {
+                    script_id,
+                    lib_dir,
+                    sql: p.sql().into(),
+                    statements: p.statements().to_vec(),
+                    vars: p.script().file.vars.clone(),
+                    fingerprint: p.fingerprint().clone(),
+                    modes: vec![mode],
+                    connections: vec![profile],
+                    environments: environment.into_iter().collect(),
+                    approved_by: default_approved_by(),
+                    note: String::new(),
+                    focus: ApproveField::Modes,
+                    confirm: false,
+                }))
+            }
+            WriteApproval { lib_dir, approval } => {
+                add_approval(&lib_dir, approval).map_err(|e| (None, e.to_string()))?;
+                Ok(Message::ApprovalWritten {
+                    shared: is_shared(&lib_dir),
+                    lib_dir,
+                })
+            }
+            RevokeApproval {
+                lib_dir,
+                fingerprint,
+            } => {
+                let removed = revoke_approvals(&lib_dir, &fingerprint)
+                    .map_err(|e| (None, e.to_string()))?
+                    .0;
+                Ok(Message::ApprovalRevoked { removed })
+            }
+            _ => unreachable!(),
+        })
+        .await;
+        let msg = match res {
+            Ok(Ok(m)) => m,
+            Ok(Err((Some(tab), error))) => Message::ScriptSaveFailed { tab, error },
+            Ok(Err((None, e))) => Message::ApprovalFailed(e),
+            Err(e) => Message::ApprovalFailed(format!("approval task failed: {e}")),
+        };
+        let _ = tx.send(msg);
+    }
+}
+
+fn default_approved_by() -> String {
+    let git = std::process::Command::new("git")
+        .args(["config", "user.name"])
+        .output()
+        .ok();
+    let from_git = git
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    from_git
+        .or_else(|| std::env::var("USER").ok())
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+
+fn is_shared(lib_dir: &Path) -> bool {
+    let Some(p) = personal_library_dir() else {
+        return true;
+    };
+    let (a, b) = (
+        std::fs::canonicalize(&p).ok(),
+        std::fs::canonicalize(lib_dir).ok(),
+    );
+    p != lib_dir && a.zip(b).is_none_or(|(x, y)| x != y)
 }
 
 fn build_history_entry(

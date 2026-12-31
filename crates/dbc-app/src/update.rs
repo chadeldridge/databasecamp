@@ -52,7 +52,13 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         | Message::ScriptRunFailed { .. }
         | Message::ScriptChecked { .. }
         | Message::ScriptSaved { .. }
-        | Message::ScriptSaveFailed { .. } => handle_scripts_msg(state, msg, now),
+        | Message::ScriptSaveFailed { .. }
+        | Message::ApproveScript
+        | Message::RevokeApproval
+        | Message::ApprovalPrepared(_)
+        | Message::ApprovalWritten { .. }
+        | Message::ApprovalRevoked { .. }
+        | Message::ApprovalFailed(_) => handle_scripts_msg(state, msg, now),
         Message::Quit => {
             state.quit = true;
             if matches!(state.run, RunState::Running { .. }) {
@@ -231,9 +237,33 @@ fn handle_scripts_msg(state: &mut State, msg: Message, now: Instant) -> Vec<Effe
             }
             effects
         }
-        Message::ScriptSaveFailed { error, .. } => {
+        Message::ScriptSaveFailed { error, .. } | Message::ApprovalFailed(error) => {
             state.status.set_error(error);
             Vec::new()
+        }
+        Message::ApproveScript => crate::scripts::approve::request(state, true),
+        Message::RevokeApproval => crate::scripts::approve::request(state, false),
+        Message::ApprovalPrepared(ap) => {
+            state.overlay = Overlay::Approve(ap);
+            Vec::new()
+        }
+        Message::ApprovalWritten { lib_dir, shared } => {
+            let name = state
+                .scripts
+                .libraries
+                .iter()
+                .find(|x| x.lib.dir == lib_dir)
+                .map_or("library", |x| x.lib.label.as_str());
+            let m = shared
+                .then(|| format!("approval written — run :trust-library {name} to activate it"));
+            crate::scripts::approve::reload_and_check(
+                state,
+                m.unwrap_or_else(|| "approval written".into()),
+            )
+        }
+        Message::ApprovalRevoked { removed } => {
+            let u = ["approvals", "approval"][usize::from(removed == 1)];
+            crate::scripts::approve::reload_and_check(state, format!("revoked {removed} {u}"))
         }
         _ => Vec::new(),
     }
@@ -805,6 +835,10 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
     }
     if matches!(state.overlay, Overlay::History(_)) {
         crate::history::handle_key(state, key);
+        return effects;
+    }
+    if matches!(state.overlay, Overlay::Approve(_)) {
+        effects.extend(crate::scripts::approve::handle_key(state, key));
         return effects;
     }
     if matches!(state.overlay, Overlay::Info { .. }) {
