@@ -46,7 +46,7 @@ pub use mode::{MODE_DISCLAIMER, ModeBadge, StatusView, Tone, mode_badge};
 pub use runtime::Runtime;
 pub use scripts::{ScriptBrowserState, ScriptsState};
 pub use state::{
-    ConfirmState, Conn, ConnInfo, Focus, Level, Overlay, OverlayKind, PaneSearch, RunChoice,
-    RunChoiceState, RunState, State, StatusLine, StatusMessage,
+    ApprovalBadge, ConfirmState, Conn, ConnInfo, Focus, Level, Overlay, OverlayKind, PaneSearch,
+    RunChoice, RunChoiceState, RunState, ScriptCheck, State, StatusLine, StatusMessage,
 };
 pub use update::update;

@@ -418,3 +418,163 @@ fn denial_shown_verbatim() {
     let st = s.status.message.as_ref().expect("status error");
     assert_eq!((st.level, st.text.as_str()), (Level::Error, denial));
 }
+
+fn fake_fp(byte: u8) -> datapack::script::Fingerprint {
+    datapack::script::Fingerprint::try_from(format!("sha256:{}", format!("{byte:02x}").repeat(32)))
+        .expect("valid fingerprint")
+}
+
+#[test]
+fn badge_from_outcome() {
+    use std::time::Duration;
+
+    use datagear::AccessMode;
+    use datapack::session::{ApprovalUsed, RunOutcome};
+    use dbc_app::ApprovalBadge;
+
+    let mut s = State::new(vec![], App::Studio);
+    let fp = fake_fp(0);
+    let unverified = RunOutcome {
+        results: vec![],
+        statements: vec![],
+        login_mode: AccessMode::View,
+        approval: Some(ApprovalUsed {
+            fingerprint: fp.clone(),
+            approved_by: "Alice".into(),
+            verified: false,
+        }),
+        elapsed: Duration::from_millis(5),
+    };
+    let _ = send(
+        &mut s,
+        Message::ScriptRunFinished {
+            script_id: "personal/u".into(),
+            outcome: unverified,
+        },
+    );
+    assert_eq!(s.status.approval, Some(ApprovalBadge::ApprovedUnverified));
+    assert_eq!(
+        s.status_view(Instant::now()).approval,
+        Some(ApprovalBadge::ApprovedUnverified)
+    );
+
+    let verified = RunOutcome {
+        results: vec![],
+        statements: vec![],
+        login_mode: AccessMode::View,
+        approval: Some(ApprovalUsed {
+            fingerprint: fp,
+            approved_by: "Alice".into(),
+            verified: true,
+        }),
+        elapsed: Duration::from_millis(5),
+    };
+    let _ = send(
+        &mut s,
+        Message::ScriptRunFinished {
+            script_id: "personal/v".into(),
+            outcome: verified,
+        },
+    );
+    assert_eq!(s.status.approval, Some(ApprovalBadge::Approved));
+
+    s.editor.current_mut().buffer = dbc_app::editor::Buffer::from_text("SELECT 1;");
+    let _ = send(&mut s, Message::Run);
+    assert_eq!(s.status.approval, None);
+    assert_eq!(s.status_view(Instant::now()).approval, None);
+
+    let verified_again = RunOutcome {
+        results: vec![],
+        statements: vec![],
+        login_mode: AccessMode::View,
+        approval: Some(ApprovalUsed {
+            fingerprint: fake_fp(1),
+            approved_by: "Alice".into(),
+            verified: true,
+        }),
+        elapsed: Duration::from_millis(5),
+    };
+    let _ = send(
+        &mut s,
+        Message::ScriptRunFinished {
+            script_id: "personal/v".into(),
+            outcome: verified_again,
+        },
+    );
+    assert_eq!(s.status.approval, Some(ApprovalBadge::Approved));
+
+    let _ = send(
+        &mut s,
+        Message::Editor(dbc_app::editor::EditorMsg::Insert("x".into())),
+    );
+    assert_eq!(s.status.approval, None);
+}
+
+#[test]
+fn check_debounced() {
+    use std::time::Duration;
+
+    use dbc_app::editor::{EditorMsg, TabOrigin};
+
+    let mut s = State::new(vec![], App::Studio);
+    let fp = fake_fp(7);
+    let tab_id = s.open_tab(
+        "personal/q".into(),
+        "SELECT 1;".into(),
+        TabOrigin::Script {
+            id: "personal/q".into(),
+            path: "/personal/q.sql".into(),
+            approved_fps: vec![fp.clone()],
+        },
+    );
+    let t0 = Instant::now();
+    let fx = update(&mut s, Message::Editor(EditorMsg::Insert(" ".into())), t0);
+    assert!(fx.is_empty());
+
+    let fx = update(&mut s, Message::Tick(t0 + Duration::from_millis(100)), t0);
+    assert!(fx.is_empty());
+
+    let fx = update(&mut s, Message::Tick(t0 + Duration::from_millis(150)), t0);
+    assert_eq!(
+        fx,
+        vec![Effect::CheckScript {
+            tab: tab_id,
+            text: " SELECT 1;".into(),
+            approved_fps: vec![fp],
+        }]
+    );
+
+    let fx = update(&mut s, Message::Tick(t0 + Duration::from_millis(300)), t0);
+    assert!(fx.is_empty());
+}
+
+#[test]
+fn stale_notice() {
+    use dbc_app::ScriptCheck;
+    use dbc_app::editor::TabOrigin;
+
+    let mut s = State::new(vec![], App::Studio);
+    let tab_id = s.open_tab(
+        "personal/q".into(),
+        "SELECT 1;".into(),
+        TabOrigin::Script {
+            id: "personal/q".into(),
+            path: "/personal/q.sql".into(),
+            approved_fps: vec![fake_fp(2)],
+        },
+    );
+    let fx = send(
+        &mut s,
+        Message::ScriptChecked {
+            tab: tab_id,
+            check: ScriptCheck::NoLongerApplies,
+        },
+    );
+    assert!(fx.is_empty());
+    let tab = &s.editor.tabs[s.editor.active];
+    assert_eq!(tab.check, ScriptCheck::NoLongerApplies);
+    assert_eq!(
+        tab.display_title(),
+        "personal/q — approval no longer applies"
+    );
+}

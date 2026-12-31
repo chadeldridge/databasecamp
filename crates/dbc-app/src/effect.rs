@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use datagear::{AccessMode, ExecOpts};
 use datapack::config::ConnectionProfile;
+use datapack::script::Fingerprint;
 use secrecy::{ExposeSecret, SecretString};
 
+use crate::editor::TabId;
 use crate::message::PasteSpec;
 use crate::settings::Settings;
 
@@ -90,6 +92,12 @@ pub enum Effect {
         inputs: BTreeMap<String, SecretString>,
         opts: ExecOpts,
     },
+    /// Re-prepare an edited script tab against the active dialect and check its approvals.
+    CheckScript {
+        tab: TabId,
+        text: String,
+        approved_fps: Vec<Fingerprint>,
+    },
 }
 
 impl PartialEq for Effect {
@@ -114,6 +122,9 @@ impl PartialEq for Effect {
             (Self::RunScript { script_id: ai, path: ap, inputs: ain, opts: ao }, Self::RunScript { script_id: bi, path: bp, inputs: bin, opts: bo }) => {
                 ai == bi && ap == bp && ao == bo && ain.len() == bin.len()
                     && ain.iter().zip(bin).all(|((ak, av), (bk, bv))| ak == bk && av.expose_secret() == bv.expose_secret())
+            }
+            (Self::CheckScript { tab: at, text: ax, approved_fps: af }, Self::CheckScript { tab: bt, text: bx, approved_fps: bf }) => {
+                at == bt && ax == bx && af == bf
             }
             _ => false,
         }

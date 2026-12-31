@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use datagear::AccessMode;
 
-use crate::state::{ConfirmState, StatusMessage};
+use crate::state::{ApprovalBadge, ConfirmState, StatusMessage};
 
 /// Mandatory disclaimer displayed wherever access modes are explained.
 pub const MODE_DISCLAIMER: &str =
@@ -62,6 +62,8 @@ pub struct StatusView {
     pub mode: Option<ModeBadge>,
     /// Reserved Vim mode slot (`None` while non-modal editing is active).
     pub vim: Option<&'static str>,
+    /// Approval indicator badge for the currently shown run results, if any.
+    pub approval: Option<ApprovalBadge>,
     /// Active or connecting profile name, if any.
     pub connection: Option<String>,
     /// Active connection environment label, if configured.

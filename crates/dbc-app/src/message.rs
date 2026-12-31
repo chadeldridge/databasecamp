@@ -7,11 +7,11 @@ use datagear::{AccessMode, SchemaTree};
 use datapack::script::LoadedLibrary;
 use datapack::session::RunOutcome;
 
-use crate::editor::{EditorMsg, EditorTabsMsg};
+use crate::editor::{EditorMsg, EditorTabsMsg, TabId};
 use crate::grid::GridMotion;
 use crate::input::Key;
 use crate::palette::ex::ExCommand;
-use crate::state::{ConnInfo, Focus, RunChoice};
+use crate::state::{ConnInfo, Focus, RunChoice, ScriptCheck};
 use crate::vim::registers::RegisterKind;
 
 /// Why a session's access mode changed.
@@ -286,4 +286,6 @@ pub enum Message {
     },
     /// Runtime result: saved script execution failed or was denied.
     ScriptRunFailed { script_id: String, error: String },
+    /// Runtime result: background approval check completed for an editor tab.
+    ScriptChecked { tab: TabId, check: ScriptCheck },
 }

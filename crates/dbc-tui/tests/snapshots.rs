@@ -560,3 +560,46 @@ fn script_browser_snapshot() {
     let _ = update(&mut s, cmd, Instant::now());
     insta::assert_snapshot!("script_browser_80x20", render(&s, 80, 20).1);
 }
+
+#[test]
+fn status_approved_unverified() {
+    let mut s = state_for(Some(AccessMode::View));
+    s.status.approval = Some(ApprovalBadge::ApprovedUnverified);
+    let (buf, out) = render(&s, 80, 10);
+    insta::assert_snapshot!("status_approved_unverified", out);
+
+    let bx = find_in_row(&buf, 9, 80, "APPROVED · UNVERIFIED").expect("badge");
+    let cell = &buf[(bx, 9)];
+    assert_eq!(
+        (cell.fg, cell.bg),
+        (Color::Rgb(17, 17, 27), Color::Rgb(250, 179, 135))
+    );
+    assert!(cell.modifier.contains(Modifier::BOLD));
+
+    let vx = find_in_row(&buf, 9, 80, "VIEW").expect("VIEW");
+    let nx = find_in_row(&buf, 9, 80, "NORMAL").expect("NORMAL");
+    assert!(vx < nx && nx < bx);
+
+    let mut stale = state_for(Some(AccessMode::View));
+    let id = stale.open_tab(
+        "personal/q".into(),
+        "SELECT 1;".into(),
+        dbc_app::editor::TabOrigin::Script {
+            id: "personal/q".into(),
+            path: "/personal/q.sql".into(),
+            approved_fps: vec![],
+        },
+    );
+    let _ = update(
+        &mut stale,
+        Message::ScriptChecked {
+            tab: id,
+            check: ScriptCheck::NoLongerApplies,
+        },
+        Instant::now(),
+    );
+    let (sbuf, sout) = render(&stale, 80, 10);
+    assert!(sout.contains("personal/q — approval no longer applies"));
+    let (sx, sy) = find_in_buf(&sbuf, 80, 10, "— approval no longer applies").expect("suffix");
+    assert_eq!(sbuf[(sx, sy)].fg, Color::Rgb(250, 179, 135));
+}

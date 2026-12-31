@@ -3,10 +3,11 @@
 use std::time::Instant;
 
 use dbc_app::vim::SearchDir;
-use dbc_app::{OverlayKind, State, theme::mocha};
+use dbc_app::{ApprovalBadge, OverlayKind, State, theme::mocha};
 use ratatui::{
     Frame,
     layout::Rect,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -57,6 +58,20 @@ pub fn render(state: &State, frame: &mut Frame, area: Rect, now: Instant) {
             s.push(Span::styled(" ", theme::STATUS));
         }
         s.push(Span::styled(format!(" {vim} "), theme::VIM_BADGE));
+    }
+    if let Some(approval) = v.approval {
+        if !s.is_empty() {
+            s.push(Span::styled(" ", theme::STATUS));
+        }
+        let bg = match approval {
+            ApprovalBadge::Approved => mocha::SAPPHIRE,
+            ApprovalBadge::ApprovedUnverified => mocha::PEACH,
+        };
+        let style = Style::new()
+            .fg(theme::color(mocha::CRUST))
+            .bg(theme::color(bg))
+            .add_modifier(Modifier::BOLD);
+        s.push(Span::styled(format!(" {} ", approval.label()), style));
     }
     match v.connection {
         Some(conn) => {
