@@ -40,7 +40,7 @@ Global chords (`ctrl-shift-p`, `ctrl-p`, `f5`, `ctrl-enter`, `f6`, `f8`, `alt-d`
 | `save-script` | `w` | Always | `[path]` (`scout: false`) | `ctrl-s` | Save the active editor script to a library |
 | `open` | `e` | Always | `<path>` | `ctrl-o` | Open a SQL file in a new tab |
 | `set` | — | Always | `[expr]` | — | View or change application settings |
-| `help` | — | Always | `[topic]` | — | Show help for commands and options (`patterns`, `export`) |
+| `help` | — | Always | `[topic]` | — | Show help for commands and options (`patterns`, `export`, `modes`) |
 | `list-move` | — | Connections | `<delta>` | — | Move selection in the connections list |
 | `list-first` | — | Connections | — | `connections && vim_mode != off`: `g g` | Select the first connection profile |
 | `list-last` | — | Connections | — | `connections && vim_mode != off`: `G` | Select the last connection profile |

@@ -448,11 +448,18 @@ fn help_overlay(topic: Option<&str>) -> (String, String) {
              See docs/palette.md for full details."
                 .to_owned(),
         ),
+        Some("modes") => (
+            "Help: modes".to_owned(),
+            format!(
+                "{}\n\nSee docs/scripts.md and SECURITY.md for full details.",
+                crate::scripts::SAFEGUARD_NOTICE
+            ),
+        ),
         _ => (
             "Help".to_owned(),
             "Command palette: Ctrl+Shift+P (or Ctrl+P) in any mode.\n\
              Command line: type : in Normal/Visual mode, or start the palette query with :.\n\
-             Topics: :help patterns, :help export.\n\
+             Topics: :help patterns, :help export, :help modes.\n\
              Settings: :set <opt> (see docs/settings.md). Keys: docs/keymap.md.\n\
              Access modes are application safeguards, not database permissions.\n\
              Full command reference: docs/palette.md."

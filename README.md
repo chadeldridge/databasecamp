@@ -9,7 +9,7 @@ A secure, open-source database studio for the terminal, with native Linux and ma
 | DataPack | `crates/datapack` | Core engine |
 | DataGear | `crates/datagear` | Extension API for drivers, dialects and cloud providers |
 
-**Status:** Phase 2a (database gears and sessions) and Phase 2b (application core, terminal UI, and `dbc` CLI) are complete. DataGear defines the driver, connection, cancellation, TLS, and schema-tree traits, with `gear-postgres` (PostgreSQL) and `gear-mysql` (MySQL) implemented. DataPack provides the mode guard, connection profiles, credential storage, saved-scripts engine, SSH tunnels, and live `Session` management (mode-aware logins, `db_guard`, idle revert, and short-lived approved runs). `dbc-app`, `dbc-tui`, and `apps/dbc` deliver the interactive terminal studio (connection list, schema tree, multi-tab non-modal SQL editor, result grid, cancel, and access-mode escalation with idle revert). Vim modal editing, the command palette and user `settings.toml`/`keymap.toml`, saved-scripts UI, DataScout (`apps/datascout`), and native GUIs follow next.
+**Status:** Phase 2 is complete through saved scripts, query history, and DataScout. DataGear defines the driver, connection, cancellation, TLS, and schema-tree traits, with `gear-postgres` (PostgreSQL) and `gear-mysql` (MySQL) implemented. DataPack provides the mode guard, connection profiles, credential storage, saved-script libraries and approvals, append-only query history, SSH tunnels, and live `Session` management (mode-aware logins, `db_guard`, idle revert, and short-lived approved runs). `dbc-app`, `dbc-tui`, `apps/dbc`, and View-locked `apps/datascout` deliver the interactive terminal studio and read-only client (connection list, schema tree, multi-tab SQL editor with Vim mode, command palette, saved-scripts UI, query history overlay, result grid, cancel, and access-mode escalation with idle revert). Native GUIs follow next.
 
 Access modes (View, Edit, Manage, Admin), approvals, and `db_guard` are a best-effort application safeguard, not a database permission. See [SECURITY.md](SECURITY.md).
 
@@ -67,9 +67,16 @@ dbc [--profiles <PATH>] [--settings <PATH>] [--keymap <PATH>] [CONNECTION]
 - `--keymap <PATH>` — override the path to `keymap.toml`.
 - `[CONNECTION]` — connect to the named profile automatically on startup.
 
-Documentation for the palette, configuration, and key bindings:
+For the read-only client (View-locked with no `--mode` flag; see [docs/scripts.md](docs/scripts.md#the-datascout-rule)):
+
+```sh
+datascout [--profiles <PATH>] [--settings <PATH>] [--keymap <PATH>] [CONNECTION]
+```
+
+Documentation for the palette, saved scripts, configuration, and key bindings:
 
 - [docs/palette.md](docs/palette.md) — command palette, registered commands, ex commands, pattern subset, `:set` options, and CSV export.
+- [docs/scripts.md](docs/scripts.md) — saved script libraries, `{{VAR}}` parameters, `approvals.toml`, library trust, query history, and DataScout.
 - [docs/settings.md](docs/settings.md) — `settings.toml` reference, defaults, ranges, and persistence behavior.
 - [docs/keymap.md](docs/keymap.md) — `keymap.toml` format, context expressions, key syntax, examples, and terminal caveats.
 
