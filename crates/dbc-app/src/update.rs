@@ -789,7 +789,7 @@ fn apply_resolution(
     effects: &mut Vec<Effect>,
 ) -> bool {
     let ctx = current_context(state);
-    match state.keymap.resolve(&ctx, seq) {
+    match state.keymap.resolve_for_app(state.app, &ctx, seq) {
         Resolution::Command(cmd, args) => {
             let _ = clear_pending(state);
             effects.extend(dispatch_command(state, cmd, &args, now));
@@ -1879,7 +1879,7 @@ fn handle_mode_lifecycle(state: &mut State, msg: Message) -> Vec<Effect> {
 }
 
 fn handle_request_mode(state: &mut State, to: AccessMode) -> Vec<Effect> {
-    if state.app == App::Scout && to != AccessMode::View {
+    if state.app == App::Scout {
         state.status.set_error(SCOUT_LOCKED_MSG);
         return Vec::new();
     }

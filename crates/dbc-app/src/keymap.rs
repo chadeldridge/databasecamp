@@ -6,6 +6,9 @@ pub mod keys;
 
 use std::time::Duration;
 
+use datapack::guard::App;
+
+use crate::command;
 pub use crate::command::{Args, CommandId, REGISTRY};
 use crate::editor::{EditorMsg, Motion};
 use crate::input::{Key, KeyCode};
@@ -114,15 +117,21 @@ impl Keymap {
     /// Resolves `keys` in `ctx`, consulting user bindings (last wins) before defaults.
     #[must_use]
     pub fn resolve(&self, ctx: &Context, keys: &[Key]) -> Resolution {
+        self.resolve_for_app(App::Studio, ctx, keys)
+    }
+
+    /// Resolves `keys` in `ctx` for `app`, treating commands unavailable to `app` as unbound.
+    #[must_use]
+    pub fn resolve_for_app(&self, app: App, ctx: &Context, keys: &[Key]) -> Resolution {
         if keys.is_empty() {
             return Resolution::Unbound;
         }
-        let exact = self.exact_command(*ctx, keys);
+        let exact = self.exact_command(app, *ctx, keys);
         let has_prefix = self.user.iter().chain(&self.defaults).any(|b| {
             b.keys.len() > keys.len()
                 && keys_starts_with(&b.keys, keys)
                 && b.context.matches(ctx)
-                && self.exact_command(*ctx, &b.keys).is_some()
+                && self.exact_command(app, *ctx, &b.keys).is_some()
         });
         match exact {
             Some((id, args)) if has_prefix => Resolution::Ambiguous(id, args),
@@ -132,7 +141,7 @@ impl Keymap {
         }
     }
 
-    fn exact_command(&self, ctx: Context, keys: &[Key]) -> Option<(CommandId, Args)> {
+    fn exact_command(&self, app: App, ctx: Context, keys: &[Key]) -> Option<(CommandId, Args)> {
         let user_hit = self
             .user
             .iter()
@@ -149,8 +158,10 @@ impl Keymap {
                 .action
         };
         match action {
-            BindingAction::Command(id, args) => Some((*id, args.clone())),
-            BindingAction::Unbind => None,
+            BindingAction::Command(id, args) if command::for_app(app).any(|s| s.id == *id) => {
+                Some((*id, args.clone()))
+            }
+            BindingAction::Command(_, _) | BindingAction::Unbind => None,
         }
     }
 }
