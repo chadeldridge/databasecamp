@@ -1,0 +1,13 @@
+DataScout: read-only database client. Runs only reads, plus scripts approved for View whose effect the classifier cannot determine.
+
+Usage: datascout [OPTIONS] [CONNECTION]
+
+Arguments:
+  [CONNECTION]  Connection profile name to open on startup
+
+Options:
+      --profiles <PATH>  Path to the connection profiles file (connections.toml)
+      --settings <PATH>  Path to the settings file (settings.toml)
+      --keymap <PATH>    Path to the keymap file (keymap.toml)
+  -h, --help             Print help
+  -V, --version          Print version

@@ -1509,7 +1509,13 @@ dependencies = [
 name = "dbc-scout"
 version = "0.1.0"
 dependencies = [
+ "assert_cmd",
+ "clap",
+ "color-eyre",
+ "dbc-pack",
  "dbc-tui",
+ "predicates",
+ "tracing",
 ]
 
 [[package]]
