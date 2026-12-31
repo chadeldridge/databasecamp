@@ -80,6 +80,8 @@ Global chords (`ctrl-shift-p`, `ctrl-p`, `f5`, `ctrl-enter`, `f6`, `f8`, `alt-d`
 | `trust-library` | — | Always | `<label>` | — | Review and trust a script library |
 | `untrust-library` | — | Always | `<target>` | — | Remove trust for a script library by label or path |
 | `history` | — | Always | — | — | Browse query history |
+| `approve-script` | — | Connected | — (`scout: false`) | — | Review and approve the active saved script |
+| `revoke-approval` | — | Connected | — (`scout: false`) | — | Revoke approvals for the active saved script |
 
 `grid-move` accepts: `up`, `down`, `left`, `right`, `page-up`, `page-down`, `half-page-up`, `half-page-down`, `first-row`, `last-row`, `first-col`, `last-col`.
 

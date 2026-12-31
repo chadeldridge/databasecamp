@@ -18,7 +18,8 @@ use crate::palette::PaletteState;
 use crate::palette::ex::SubstituteConfirmState;
 pub use crate::schema::SchemaState;
 pub use crate::scripts::{
-    ScriptBrowserState, ScriptsState, TrustReviewState, VarField, VarFormState,
+    ApproveField, ApproveState, SAFEGUARD_NOTICE, ScriptBrowserState, ScriptsState,
+    TrustReviewState, VarField, VarFormState,
 };
 use crate::settings::Settings;
 use crate::vim::{VimOptions, VimState};
@@ -61,6 +62,8 @@ pub enum OverlayKind {
     VarForm,
     /// Query history browser overlay.
     History,
+    /// Saved-script approval review overlay.
+    Approve,
 }
 
 /// Active modal overlay, if any.
@@ -92,6 +95,8 @@ pub enum Overlay {
     VarForm(VarFormState),
     /// Query history browser overlay.
     History(HistoryOverlayState),
+    /// Saved-script approval review overlay.
+    Approve(ApproveState),
 }
 
 /// State for the access-mode escalation confirmation overlay.
@@ -435,6 +440,7 @@ impl State {
             Overlay::Trust(_) => OverlayKind::Trust,
             Overlay::VarForm(_) => OverlayKind::VarForm,
             Overlay::History(_) => OverlayKind::History,
+            Overlay::Approve(_) => OverlayKind::Approve,
         }
     }
 

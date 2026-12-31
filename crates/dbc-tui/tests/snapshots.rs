@@ -666,3 +666,35 @@ fn history_overlay_snapshot() {
     let _ = update(&mut s, Message::HistoryLoaded(entries), Instant::now());
     insta::assert_snapshot!("history_overlay", render(&s, 100, 24).1);
 }
+
+#[test]
+fn approve_overlay_100x30() {
+    use datapack::script::{load_script, prepare};
+    let sql = "-- dbc:script\n-- name = \"Purge\"\n-- [vars.DAYS]\n-- type = \"integer\"\n-- default = \"30\"\nDELETE FROM sessions WHERE age_days > {{DAYS}};";
+    let d = datagear::sql::SqlDialect::postgres();
+    let p = prepare(load_script(sql, &d).expect("l"), &d).expect("p");
+    let ap = ApproveState {
+        script_id: "team/purge-sessions".into(),
+        lib_dir: "/shared/team".into(),
+        sql: p.sql().into(),
+        statements: p.statements().to_vec(),
+        vars: p.script().file.vars.clone(),
+        fingerprint: p.fingerprint().clone(),
+        modes: vec![AccessMode::View],
+        connections: vec!["prod".into()],
+        environments: vec!["prod".into()],
+        approved_by: "Alice".into(),
+        note: "weekly cleanup".into(),
+        focus: ApproveField::Confirm,
+        confirm: false,
+    };
+    let mut s = state_for(Some(AccessMode::View));
+    s.overlay = Overlay::Approve(ap);
+    let out = render(&s, 100, 30).1;
+    let body = out
+        .lines()
+        .filter_map(|l| l.rsplit('│').nth(2).map(str::trim));
+    let joined = body.filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    assert!(joined.contains(SAFEGUARD_NOTICE), "missing notice:\n{out}");
+    insta::assert_snapshot!("approve_overlay_100x30", out);
+}

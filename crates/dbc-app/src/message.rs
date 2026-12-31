@@ -12,6 +12,7 @@ use crate::editor::{EditorMsg, EditorTabsMsg, TabId};
 use crate::grid::GridMotion;
 use crate::input::Key;
 use crate::palette::ex::ExCommand;
+use crate::scripts::ApproveState;
 use crate::state::{ConnInfo, Focus, RunChoice, ScriptCheck};
 use crate::vim::registers::RegisterKind;
 
@@ -297,4 +298,16 @@ pub enum Message {
     OpenHistory,
     /// Runtime result: recent query history entries loaded from disk.
     HistoryLoaded(Vec<HistoryEntry>),
+    /// Begin approving the active saved script tab.
+    ApproveScript,
+    /// Revoke approvals matching the active saved script tab.
+    RevokeApproval,
+    /// Runtime result: saved script prepared for the approval review overlay.
+    ApprovalPrepared(ApproveState),
+    /// Runtime result: approval record written to `<lib_dir>/approvals.toml`.
+    ApprovalWritten { lib_dir: PathBuf, shared: bool },
+    /// Runtime result: matching approvals removed from `approvals.toml`.
+    ApprovalRevoked { removed: usize },
+    /// Runtime result: writing or revoking an approval failed.
+    ApprovalFailed(String),
 }

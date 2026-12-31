@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use datagear::{AccessMode, ExecOpts};
 use datapack::config::ConnectionProfile;
-use datapack::script::Fingerprint;
+use datapack::script::{Approval, Fingerprint};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::editor::TabId;
@@ -111,6 +111,26 @@ pub enum Effect {
     },
     /// Load recent query history entries from disk.
     LoadHistory,
+    /// Prepare a saved script on disk against the active dialect for approval review.
+    PrepareApproval {
+        tab: TabId,
+        script_id: String,
+        path: PathBuf,
+        lib_dir: PathBuf,
+        profile: String,
+        environment: Option<String>,
+        mode: AccessMode,
+    },
+    /// Append an approval record to `<lib_dir>/approvals.toml`.
+    WriteApproval {
+        lib_dir: PathBuf,
+        approval: Approval,
+    },
+    /// Remove approvals matching `fingerprint` from `<lib_dir>/approvals.toml`.
+    RevokeApproval {
+        lib_dir: PathBuf,
+        fingerprint: Fingerprint,
+    },
 }
 
 impl PartialEq for Effect {
@@ -141,6 +161,12 @@ impl PartialEq for Effect {
                 at == bt && ax == bx && af == bf
             }
             (Self::SaveScript { lib_dir: al, rel: ar, text: at, tab: atab }, Self::SaveScript { lib_dir: bl, rel: br, text: bt, tab: btab }) => al == bl && ar == br && at == bt && atab == btab,
+            (Self::PrepareApproval { tab: at, script_id: ai, path: ap, lib_dir: al, profile: apr, environment: ae, mode: am },
+             Self::PrepareApproval { tab: bt, script_id: bi, path: bp, lib_dir: bl, profile: bpr, environment: be, mode: bm }) => {
+                at == bt && ai == bi && ap == bp && al == bl && apr == bpr && ae == be && am == bm
+            }
+            (Self::WriteApproval { lib_dir: al, approval: a1 }, Self::WriteApproval { lib_dir: bl, approval: b1 }) => al == bl && a1 == b1,
+            (Self::RevokeApproval { lib_dir: al, fingerprint: af }, Self::RevokeApproval { lib_dir: bl, fingerprint: bf }) => al == bl && af == bf,
             _ => false,
         }
     }

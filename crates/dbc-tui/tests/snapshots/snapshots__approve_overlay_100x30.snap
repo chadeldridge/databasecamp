@@ -1,0 +1,34 @@
+---
+source: crates/dbc-tui/tests/snapshots.rs
+expression: out
+---
+┌ Connections ───────────────┐┌ Editor ────────────────────────────────────────────────────────────┐
+│  d┌ Approve Script: team/purge-sessions ─────────────────────────────────────────────────────┐   │
+│● p│SQL:                                                                                      │   │
+│   │  DELETE FROM sessions WHERE age_days > $1;                                               │   │
+│   │Statements:                                                                               │   │
+│   │  0 · DataWrite                                                                           │   │
+│   │Variables:                                                                                │   │
+│   │  DAYS: integer, default = "30"                                                           │   │
+│   │                                                                                          │   │
+│   │                                                                                          │   │
+│   │                                                                                          │   │
+└───│                                                                                          │   │
+┌ Sc│                                                                                          │   │
+│No │                                                                                          │   │
+│   │                                                                                          │   │
+│   │                                                                                          │───┘
+│   │Modes:        [x] VIEW  [ ] EDIT  [ ] MANAGE  [ ] ADMIN                                   │───┐
+│   │Connections:  prod                                                                        │   │
+│   │Environments: prod                                                                        │   │
+│   │Approved by:  Alice                                                                       │   │
+│   │Note:         weekly cleanup                                                              │   │
+│   │Confirm:      [ ] type y then Enter to write approval                                     │   │
+│   │                                                                                          │   │
+│   │Approvals and access modes are application safeguards, not database permissions. Anyone   │   │
+│   │who can edit these files can change them; use database logins and grants for real access  │   │
+│   │control.                                                                                  │   │
+│   │Tab/Up/Down = move   v/e/m/a = modes   y + Enter = confirm   Esc = cancel                 │   │
+│   └──────────────────────────────────────────────────────────────────────────────────────────┘   │
+└────────────────────────────┘└────────────────────────────────────────────────────────────────────┘
+ VIEW   NORMAL  prod [prod]

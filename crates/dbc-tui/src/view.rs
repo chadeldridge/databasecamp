@@ -52,6 +52,7 @@ pub fn view(state: &State, frame: &mut Frame, now: Instant) {
                 Overlay::Trust(t) => panes::trust::render(t, frame),
                 Overlay::VarForm(v) => panes::varform::render(v, frame),
                 Overlay::History(h) => panes::history::render(h, frame),
+                Overlay::Approve(a) => panes::approve::render(a, frame),
                 Overlay::None => {}
             }
         }

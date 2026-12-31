@@ -1,5 +1,6 @@
 //! Individual workspace pane and overlay renderers.
 
+pub mod approve;
 pub mod confirm;
 pub mod connections;
 pub mod editor;
