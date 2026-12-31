@@ -11,8 +11,8 @@ pub use crate::connections::ConnectionsState;
 use crate::editor::{EditorTabs, TabId, TabOrigin};
 pub use crate::grid::GridState;
 pub use crate::history::HistoryOverlayState;
-use crate::input::Key;
-use crate::keymap::{Args, CommandId, Keymap};
+use crate::input::{Key, format_keys_label};
+use crate::keymap::{Args, CommandId, Context, Keymap};
 use crate::mode::{StatusView, confirm_prompt, mode_badge};
 use crate::palette::PaletteState;
 use crate::palette::ex::SubstituteConfirmState;
@@ -36,6 +36,30 @@ pub enum Focus {
     Editor,
     /// Query result grid.
     Grid,
+}
+
+impl Focus {
+    /// Returns the argument name used by the `focus` command for this pane.
+    #[must_use]
+    pub const fn command_arg(self) -> &'static str {
+        match self {
+            Self::Connections => "connections",
+            Self::Schema => "schema",
+            Self::Editor => "editor",
+            Self::Grid => "grid",
+        }
+    }
+
+    /// Returns the display title of this workspace pane.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Connections => "Connections",
+            Self::Schema => "Schema",
+            Self::Editor => "Editor",
+            Self::Grid => "Results",
+        }
+    }
 }
 
 /// Tag identifying the currently open modal overlay without its payload.
@@ -442,6 +466,29 @@ impl State {
             Overlay::History(_) => OverlayKind::History,
             Overlay::Approve(_) => OverlayKind::Approve,
         }
+    }
+
+    /// Returns the active display shortcut for focusing `target`, if any.
+    #[must_use]
+    pub fn pane_shortcut(&self, target: Focus) -> Option<String> {
+        let ctx = Context {
+            focus: self.focus,
+            overlay: OverlayKind::None,
+            vim: self.vim_mode.then(|| self.vim.mode()),
+            connected: matches!(self.conn, Conn::Connected(_)),
+        };
+        self.keymap
+            .binding_for(self.app, &ctx, CommandId::Focus, &[target.command_arg()])
+            .map(format_keys_label)
+    }
+
+    /// Returns the pane border title with its active navigation shortcut when bound.
+    #[must_use]
+    pub fn pane_title(&self, target: Focus) -> String {
+        self.pane_shortcut(target).map_or_else(
+            || target.title().to_owned(),
+            |key| format!("{} ({key})", target.title()),
+        )
     }
 
     /// Opens a new editor tab, focuses it, and returns its [`TabId`].

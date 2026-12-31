@@ -141,6 +141,32 @@ impl Keymap {
         }
     }
 
+    /// Returns the active key sequence bound to `(id, args)` in `ctx` for `app`,
+    /// preferring the last matching user binding and respecting unbinds/overrides.
+    #[must_use]
+    pub fn binding_for(
+        &self,
+        app: App,
+        ctx: &Context,
+        id: CommandId,
+        args: &[&str],
+    ) -> Option<&[Key]> {
+        self.user
+            .iter()
+            .rev()
+            .chain(self.defaults.iter().rev())
+            .find_map(|b| match &b.action {
+                BindingAction::Command(b_id, b_args)
+                    if *b_id == id && args_match(b_args, args) && b.context.matches(ctx) =>
+                {
+                    let (resolved_id, resolved_args) = self.exact_command(app, *ctx, &b.keys)?;
+                    (resolved_id == id && args_match(&resolved_args, args))
+                        .then_some(b.keys.as_slice())
+                }
+                BindingAction::Command(_, _) | BindingAction::Unbind => None,
+            })
+    }
+
     fn exact_command(&self, app: App, ctx: Context, keys: &[Key]) -> Option<(CommandId, Args)> {
         let user_hit = self
             .user
@@ -219,6 +245,15 @@ fn push_parameterized_defaults(out: &mut Vec<Binding>) {
         push(grd, &spec, I::GridSelectTab, &arg);
         push("editor", &spec, I::SelectTab, &arg);
     }
+}
+
+fn args_match(a: &Args, want: &[&str]) -> bool {
+    !a.bang
+        && a.values.len() == want.len()
+        && a.values
+            .iter()
+            .zip(want)
+            .all(|(got, w)| got.eq_ignore_ascii_case(w))
 }
 
 fn keys_eq(a: &[Key], b: &[Key]) -> bool {

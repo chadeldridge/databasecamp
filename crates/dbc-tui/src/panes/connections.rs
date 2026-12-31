@@ -1,6 +1,6 @@
 //! Connection profiles list pane renderer.
 
-use dbc_app::{Conn, State};
+use dbc_app::{Conn, Focus, State};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -11,7 +11,7 @@ use ratatui::{
 use crate::{panes, theme};
 
 pub fn render(state: &State, frame: &mut Frame, area: Rect, focused: bool) {
-    let Some(inner) = panes::pane_inner(" Connections ", focused, frame, area) else {
+    let Some(inner) = panes::pane_inner(state, Focus::Connections, focused, frame, area) else {
         return;
     };
     if state.connections.profiles.is_empty() {

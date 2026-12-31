@@ -2,7 +2,7 @@
 source: crates/dbc-tui/tests/snapshots.rs
 expression: out
 ---
-┌ Editor ────────────────────────────────────────┐
+┌ Editor (F3) ───────────────────────────────────┐
 │ Scratch 1                                      │
 │ 1 SELECT id FROM users;                        │
 │ 1 SELECT name FROM users;                      │

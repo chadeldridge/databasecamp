@@ -2,7 +2,7 @@
 source: crates/dbc-tui/tests/snapshots.rs
 expression: snap(&s)
 ---
-┌ Connections ───────────────┐┌ Editor ────────────────────────────────────────────────────────────┐
+┌ Connections (F1) ──────────┐┌ Editor (F3) ───────────────────────────────────────────────────────┐
 │  dev [dev]                 ││ Scratch 1                                                          │
 │● prod [prod]               ││ 1 SELECT 1;                                                        │
 │                            ││ 2 SELECT * FROM users WHERE active = true;                         │
@@ -14,7 +14,7 @@ expression: snap(&s)
 │                            ││                                                                    │
 │               ┌ Run SQL ─────────────────────────────────────────────────────────┐               │
 └───────────────│1. Run statement 2 of 3                                           │               │
-┌ Schema ───────│   SELECT * FROM users WHERE active = true                        │               │
+┌ Schema (F2) ──│   SELECT * FROM users WHERE active = true                        │               │
 │No schema      │                                                                  │               │
 │               │2. Run all 3 statements                                           │               │
 │               │                                                                  │───────────────┘

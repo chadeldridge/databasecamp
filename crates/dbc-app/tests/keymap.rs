@@ -504,3 +504,96 @@ fn key_syntax() {
     assert!(parse_keys("ctrl-").is_err());
     assert!(parse_keys("").is_err());
 }
+
+#[test]
+fn binding_for_tracks_defaults_remaps_and_unbinds() {
+    use datapack::guard::App;
+    use dbc_app::input::format_keys_label;
+    use dbc_app::keymap::parse_keymap;
+
+    let ctx = Context {
+        focus: Focus::Editor,
+        overlay: OverlayKind::None,
+        vim: None,
+        connected: false,
+    };
+    let defaults = Keymap::defaults();
+    for (target, want) in [
+        ("connections", "F1"),
+        ("schema", "F2"),
+        ("editor", "F3"),
+        ("grid", "F4"),
+    ] {
+        let keys = defaults
+            .binding_for(App::Studio, &ctx, CommandId::Focus, &[target])
+            .expect("default focus binding");
+        assert_eq!(format_keys_label(keys), want);
+    }
+
+    let user = parse_keymap(
+        r#"
+[[bind]]
+keys = "alt-1"
+command = "focus connections"
+
+[[bind]]
+keys = "f2"
+unbind = true
+
+[[bind]]
+keys = "f3"
+command = "run"
+"#,
+        "keymap.toml",
+    )
+    .expect("parse keymap");
+    let km = Keymap::defaults().with_user(user);
+    assert_eq!(
+        km.binding_for(App::Studio, &ctx, CommandId::Focus, &["connections"])
+            .map(format_keys_label)
+            .as_deref(),
+        Some("Alt+1")
+    );
+    assert_eq!(
+        km.binding_for(App::Studio, &ctx, CommandId::Focus, &["schema"]),
+        None
+    );
+    assert_eq!(
+        km.binding_for(App::Studio, &ctx, CommandId::Focus, &["editor"]),
+        None
+    );
+    assert_eq!(
+        km.binding_for(App::Studio, &ctx, CommandId::Focus, &["grid"])
+            .map(format_keys_label)
+            .as_deref(),
+        Some("F4")
+    );
+}
+
+#[test]
+fn pane_title_tracks_keymap_and_stays_visible_with_overlay() {
+    use datapack::guard::App;
+    use dbc_app::Overlay;
+    use dbc_app::keymap::parse_keymap;
+
+    let mut state = dbc_app::State::new(vec![], App::Studio);
+    assert_eq!(state.pane_title(Focus::Connections), "Connections (F1)");
+    assert_eq!(state.pane_title(Focus::Schema), "Schema (F2)");
+    assert_eq!(state.pane_title(Focus::Editor), "Editor (F3)");
+    assert_eq!(state.pane_title(Focus::Grid), "Results (F4)");
+
+    state.overlay = Overlay::Info {
+        title: "Help".into(),
+        body: "body".into(),
+    };
+    assert_eq!(state.pane_title(Focus::Connections), "Connections (F1)");
+
+    let user = parse_keymap(
+        "[[bind]]\nkeys = \"alt-1\"\ncommand = \"focus connections\"\n[[bind]]\nkeys = \"f2\"\nunbind = true\n",
+        "keymap.toml",
+    )
+    .expect("parse keymap");
+    state.keymap = Keymap::defaults().with_user(user);
+    assert_eq!(state.pane_title(Focus::Connections), "Connections (Alt+1)");
+    assert_eq!(state.pane_title(Focus::Schema), "Schema");
+}

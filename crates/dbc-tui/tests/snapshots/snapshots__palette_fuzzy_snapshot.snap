@@ -2,7 +2,7 @@
 source: crates/dbc-tui/tests/snapshots.rs
 expression: "render(&fuzzy, 80, 24).1"
 ---
-┌ Connections ─────────┐┌ Editor ──────────────────────────────────────────────┐
+┌ Connections (F1) ────┐┌ Editor (F3) ─────────────────────────────────────────┐
 │  dev [dev]           ││ Scratch 1                                            │
 │  prod [prod]         ││ 1                                                    │
 │                      ││                                                      │
@@ -11,7 +11,7 @@ expression: "render(&fuzzy, 80, 24).1"
 │               ┌ Command Palette ─────────────────────────────┐               │
 │               │> tog                                         │               │
 └───────────────│toggle-vim  Toggle modal Vim editing          │               │
-┌ Schema ───────│tree-toggle  Toggle the selected schema node  │               │
+┌ Schema (F2) ──│tree-toggle  Toggle the selected schema node  │               │
 │Not connected  │grid-toggle-visual  Toggle visual selection in│               │
 │               │tree-half-page-down  Scroll schema tree down h│               │
 │               │set  View or change application settings      │───────────────┘
