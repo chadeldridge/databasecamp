@@ -4,6 +4,7 @@ pub mod confirm;
 pub mod connections;
 pub mod editor;
 pub mod grid;
+pub mod history;
 pub mod info;
 pub mod palette;
 pub mod run_choice;

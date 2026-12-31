@@ -26,6 +26,7 @@ pub mod editor;
 pub mod effect;
 pub mod export;
 pub mod grid;
+pub mod history;
 pub mod input;
 pub mod keymap;
 pub mod message;
@@ -41,6 +42,7 @@ pub mod update;
 pub mod vim;
 
 pub use effect::Effect;
+pub use history::HistoryOverlayState;
 pub use message::{Message, ModeChangeReason};
 pub use mode::{MODE_DISCLAIMER, ModeBadge, StatusView, Tone, mode_badge};
 pub use runtime::Runtime;

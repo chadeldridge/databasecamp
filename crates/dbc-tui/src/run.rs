@@ -10,6 +10,7 @@ use crossterm::event::{Event, EventStream};
 use datapack::config::{ConfigError, default_profiles_path, load_profiles};
 use datapack::credential::{CredentialKey, KeyringStore, SecretStore, SecretString, StoreError};
 use datapack::guard::App;
+use datapack::history::HistoryStore;
 use datapack::registry::GearRegistry;
 use datapack::session::{SessionContext, default_runtime_dir};
 use dbc_app::keymap::{Keymap, default_keymap_path, parse_keymap};
@@ -235,7 +236,8 @@ pub fn run(cfg: AppConfig) -> color_eyre::Result<()> {
         build_session_context(state.idle_revert),
         app,
     )
-    .with_settings_path(resolved_settings_path);
+    .with_settings_path(resolved_settings_path)
+    .with_history_path(HistoryStore::default_path());
 
     terminal::install_panic_hook();
     let mut guard = TerminalGuard::enter()?;
