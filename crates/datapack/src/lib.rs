@@ -8,12 +8,15 @@
 //! - [`guard`]: statement authorization against the current access mode, the
 //!   mode state machine (ceiling, escalation, idle revert), and planning of
 //!   approved runs.
-//! - [`history`]: append-only JSON Lines query history with secret redaction
-//!   and size-based rotation.
+//! - [`history`]: append-only JSON Lines query history ([`history::HistoryStore`])
+//!   at `<data_dir>/history.jsonl` (mode `0600`), with size-based rotation to
+//!   `history.1.jsonl` at 10 MiB and redaction of secret variables.
 //! - [`paths`]: platform-appropriate configuration, data, and runtime paths.
 //! - [`registry`]: registry of database [`Driver`](datagear::Driver)s keyed by id.
 //! - [`script`]: saved script files with `{{name}}` variable declarations, script
-//!   fingerprints, approvals, and trust for shared script libraries.
+//!   fingerprints, approvals, and trust for shared script libraries, including
+//!   [`script::library`] (scanning and loading personal and shared libraries) and
+//!   [`script::edit`] (atomic saving of `.sql` scripts and `approvals.toml` updates).
 //! - [`session`]: live database sessions with mode-aware logins, idle revert,
 //!   and database read-only guard control.
 //! - [`tunnel`]: SSH tunnels with `known_hosts` verification and local

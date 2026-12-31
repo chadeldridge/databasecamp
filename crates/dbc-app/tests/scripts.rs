@@ -578,3 +578,17 @@ fn stale_notice() {
         "personal/q — approval no longer applies"
     );
 }
+
+#[test]
+fn help_modes_shows_notice() {
+    let mut s = State::new(vec![], App::Studio);
+    let fx = send(&mut s, Message::Help(Some("modes".into())));
+    assert!(fx.is_empty());
+    let Overlay::Info { body, .. } = &s.overlay else {
+        panic!("expected Overlay::Info, got {:?}", s.overlay);
+    };
+    assert!(
+        body.contains(dbc_app::SAFEGUARD_NOTICE),
+        "help modes body missing safeguard notice: {body}"
+    );
+}
