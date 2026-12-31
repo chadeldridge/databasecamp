@@ -288,4 +288,8 @@ pub enum Message {
     ScriptRunFailed { script_id: String, error: String },
     /// Runtime result: background approval check completed for an editor tab.
     ScriptChecked { tab: TabId, check: ScriptCheck },
+    /// Runtime result: saved script was written to disk.
+    ScriptSaved { tab: TabId, id: String },
+    /// Runtime result: saving a script failed.
+    ScriptSaveFailed { tab: TabId, error: String },
 }

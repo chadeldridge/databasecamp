@@ -16,7 +16,7 @@ use datapack::config::ConnectionProfile;
 use datapack::guard::App;
 use datapack::script::{
     Fingerprint, LoadedLibrary, TrustStore, all_effective_approvals, library_refs, load_library,
-    load_script, personal_library_dir, prepare, read_approvals_src,
+    load_script, personal_library_dir, prepare, read_approvals_src, save_script,
 };
 use datapack::session::{Session, SessionContext};
 use secrecy::SecretString;
@@ -182,6 +182,12 @@ impl Runtime {
                 text,
                 approved_fps,
             } => self.check_script(tab, &text, &approved_fps, &tx),
+            Effect::SaveScript {
+                lib_dir,
+                rel,
+                text,
+                tab,
+            } => self.save_script_file(lib_dir, rel, text, tab, &tx).await,
         }
     }
 
@@ -478,6 +484,35 @@ impl Runtime {
         }
     }
 
+    async fn save_script_file(
+        &self,
+        lib_dir: PathBuf,
+        rel: PathBuf,
+        text: String,
+        tab: TabId,
+        tx: &mpsc::UnboundedSender<Message>,
+    ) {
+        let settings_path = self.settings_path.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let label = library_label_for_dir(&lib_dir, settings_path.as_deref());
+            save_script(&lib_dir, &rel, &text)?;
+            Ok::<String, datapack::script::ScriptError>(script_id_for(&label, &rel))
+        })
+        .await;
+        let msg = match res {
+            Ok(Ok(id)) => Message::ScriptSaved { tab, id },
+            Ok(Err(err)) => Message::ScriptSaveFailed {
+                tab,
+                error: err.to_string(),
+            },
+            Err(err) => Message::ScriptSaveFailed {
+                tab,
+                error: format!("save task failed: {err}"),
+            },
+        };
+        let _ = tx.send(msg);
+    }
+
     async fn load_libraries(&self, tx: &mpsc::UnboundedSender<Message>) {
         let settings_path = self.settings_path.clone();
         let trust_path = self.trust_path.clone();
@@ -581,6 +616,44 @@ fn open_trust_store(trust_path: Option<&Path>) -> Result<TrustStore, String> {
     let personal_dir = personal_library_dir();
     TrustStore::open(path, personal_dir.as_deref())
         .map_err(|e| format!("failed to open trust store: {e}"))
+}
+
+fn library_label_for_dir(lib_dir: &Path, settings_path: Option<&Path>) -> String {
+    let personal_dir = personal_library_dir();
+    let shared_dirs = load_shared_library_dirs(settings_path);
+    let refs = library_refs(personal_dir.as_deref(), &shared_dirs);
+    let canon = std::fs::canonicalize(lib_dir).ok();
+    refs.into_iter()
+        .find(|r| {
+            r.dir == lib_dir
+                || canon
+                    .as_ref()
+                    .is_some_and(|c| std::fs::canonicalize(&r.dir).ok().as_ref() == Some(c))
+        })
+        .map_or_else(
+            || {
+                lib_dir.file_name().map_or_else(
+                    || "library".to_owned(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            },
+            |r| r.label,
+        )
+}
+
+fn script_id_for(label: &str, rel: &Path) -> String {
+    let stem = rel.with_extension("");
+    let parts: Vec<String> = stem
+        .components()
+        .filter_map(|c| {
+            if let std::path::Component::Normal(s) = c {
+                Some(s.to_string_lossy().into_owned())
+            } else {
+                None
+            }
+        })
+        .collect();
+    format!("{label}/{}", parts.join("/"))
 }
 
 fn load_all_libraries(

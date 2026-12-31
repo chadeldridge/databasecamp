@@ -308,14 +308,14 @@ fn app_command_rejects_range() {
 }
 
 #[test]
-fn save_script_sets_unavailable_status() {
+fn save_script_on_scratch_without_name_errors() {
     let mut s = open_palette_with(":w");
     let fx = update(&mut s, key("enter"), t0());
     assert!(fx.is_empty());
     assert!(matches!(s.overlay, Overlay::None));
     assert_eq!(
         s.status.message.as_ref().map(|m| m.text.as_str()),
-        Some("saving scripts is not available yet")
+        Some("save-script needs a name, e.g. :w personal/report.sql")
     );
 }
 
