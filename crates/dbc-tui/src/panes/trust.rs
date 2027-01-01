@@ -26,12 +26,8 @@ pub fn render_trust(review: &TrustReviewState, area: Rect, buf: &mut Buffer) {
     if area.is_empty() {
         return;
     }
-    let w = u16::try_from(((u32::from(area.width) * 80) / 100).max(48))
-        .unwrap_or(area.width)
-        .min(area.width);
-    let h = u16::try_from(((u32::from(area.height) * 80) / 100).max(10))
-        .unwrap_or(area.height)
-        .min(area.height);
+    let w = panes::scaled_dim(area.width, 80, 48);
+    let h = panes::scaled_dim(area.height, 80, 10);
     let title = format!(" Trust Library: {} ", review.lib_label);
     let Some(inner) = panes::modal_inner_buf(&title, w, h, area, buf) else {
         return;
@@ -49,9 +45,12 @@ pub fn render_trust(review: &TrustReviewState, area: Rect, buf: &mut Buffer) {
     Paragraph::new(lines)
         .style(theme::OVERLAY)
         .render(body, buf);
-    let hint_text = "y / Enter = trust   n / Esc / q = cancel   Up/Down = scroll";
-    let hint_style = theme::OVERLAY.fg(theme::color(mocha::OVERLAY0));
-    Paragraph::new(Line::styled(hint_text, hint_style)).render(hint, buf);
+    panes::render_hint(
+        "y / Enter = trust   n / Esc / q = cancel   Up/Down = scroll",
+        mocha::OVERLAY0,
+        hint,
+        buf,
+    );
 }
 
 fn format_diff_line(line: &DiffLine) -> Line<'_> {

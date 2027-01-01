@@ -33,7 +33,7 @@ pub fn render(state: &State, frame: &mut Frame, area: Rect, focused: bool) {
     };
     let sh = u16::from(area.height > 1);
     let [tr, br, sr] = Layout::vertical([C::Length(1), C::Min(0), C::Length(sh)]).areas(area);
-    let titles = state.grid.results.iter().map(|t| t.title.as_str());
+    let titles = state.grid.results.iter().map(|t| (t.title.as_str(), None));
     panes::render_tabs(titles, state.grid.active, frame, tr);
     if !sr.is_empty() {
         let st = theme::HEADER.fg(theme::color(mocha::SUBTEXT1));

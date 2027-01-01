@@ -6,7 +6,6 @@ use ratatui::buffer::Buffer;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 use ratatui::{Frame, layout::Rect, style::Modifier};
-use unicode_width::UnicodeWidthChar;
 
 use crate::{panes, theme};
 
@@ -23,9 +22,7 @@ fn render_inner(form: &VarFormState, area: Rect, buf: &mut Buffer) -> Option<(u1
     if area.is_empty() {
         return None;
     }
-    let width = u16::try_from(((u32::from(area.width) * 70) / 100).max(52))
-        .unwrap_or(area.width)
-        .min(area.width);
+    let width = panes::scaled_dim(area.width, 70, 52);
     let frows = |f: &VarField| 2 + usize::from(f.error.is_some());
     let height = u16::try_from(form.fields.iter().map(frows).sum::<usize>() + 3)
         .unwrap_or(area.height)
@@ -59,17 +56,13 @@ fn render_inner(form: &VarFormState, area: Rect, buf: &mut Buffer) -> Option<(u1
         let foc = idx == form.focus;
         let fg = theme::color(if foc { mocha::BLUE } else { mocha::TEXT });
         let st = theme::OVERLAY.add_modifier(Modifier::BOLD).fg(fg);
-        let ty = format!("{:?}", field.decl.ty).to_ascii_lowercase();
-        let null_tag = if field.decl.nullable {
-            ", nullable"
-        } else {
-            ""
-        };
-        let sec_tag = if field.decl.secret { ", secret" } else { "" };
         let sub = theme::OVERLAY.patch(theme::SUBTEXT);
         let lbl = Line::from(vec![
             Span::styled(&field.name, st),
-            Span::styled(format!(" ({ty}{null_tag}{sec_tag})"), sub),
+            Span::styled(
+                format!(" ({})", panes::format_var_meta(&field.decl, false)),
+                sub,
+            ),
         ]);
         Paragraph::new(lbl)
             .style(theme::OVERLAY)
@@ -92,8 +85,7 @@ fn render_inner(form: &VarFormState, area: Rect, buf: &mut Buffer) -> Option<(u1
         }
     }
     if inner.height > 1 {
-        let st = theme::OVERLAY.fg(theme::color(mocha::OVERLAY0));
-        Paragraph::new(Line::styled(HINT, st)).render(row(hint_y), buf);
+        panes::render_hint(HINT, mocha::OVERLAY0, row(hint_y), buf);
     }
     cursor
 }
@@ -104,34 +96,14 @@ fn render_input(f: &VarField, foc: bool, area: Rect, buf: &mut Buffer) -> Option
     } else {
         theme::OVERLAY
     };
-    let (bg, avail) = (
-        row.bg.unwrap_or_default(),
-        usize::from(area.width).saturating_sub(2),
-    );
-    let (vis, cur, st) = if !f.dirty
+    if !f.dirty
         && f.input.is_empty()
         && let Some(ph) = &f.decl.default
     {
-        (ph.clone(), 0, theme::MUTED.bg(bg))
+        let st = theme::MUTED.bg(row.bg.unwrap_or_default());
+        panes::render_text_input("> ", ph, Some(0), row, st, area, buf)
     } else {
         let val = f.display_value();
-        let w: usize = val.chars().map(|c| c.width().unwrap_or(0)).sum();
-        let sc = w.saturating_add(1).saturating_sub(avail);
-        let mut d = 0;
-        let vis: String = val
-            .chars()
-            .filter(|c| {
-                d += c.width().unwrap_or(0);
-                d > sc
-            })
-            .collect();
-        (vis, w - sc, row)
-    };
-    let line = Line::from(vec![
-        Span::styled("> ", theme::SUBTEXT.bg(bg)),
-        Span::styled(vis, st),
-    ]);
-    Paragraph::new(line).style(row).render(area, buf);
-    let x = area.x + u16::try_from(2 + cur.min(avail.saturating_sub(1))).unwrap_or(0);
-    (x < area.right()).then_some((x, area.y))
+        panes::render_text_input("> ", &val, None, row, row, area, buf)
+    }
 }

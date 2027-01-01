@@ -10,7 +10,6 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
-use unicode_width::UnicodeWidthChar;
 
 use crate::{panes, theme};
 
@@ -32,15 +31,21 @@ fn render_inner(
     if area.is_empty() {
         return None;
     }
-    let w = u16::try_from(((u32::from(area.width) * 90) / 100).max(50))
-        .unwrap_or(area.width)
-        .min(area.width);
+    let w = panes::scaled_dim(area.width, 90, 50);
     let item_rows = u16::try_from(browser.matches.len().clamp(1, MAX_ITEMS)).unwrap_or(1);
     let h = 3_u16.saturating_add(item_rows).min(area.height);
     let inner = panes::modal_inner_buf(" Scripts ", w, h, area, buf)?;
     let (mut y, bottom) = (inner.y, inner.bottom());
 
-    let cursor_pos = render_query(browser, Rect::new(inner.x, y, inner.width, 1), buf);
+    let cursor_pos = panes::render_text_input(
+        "> ",
+        &browser.query,
+        None,
+        theme::OVERLAY,
+        theme::OVERLAY,
+        Rect::new(inner.x, y, inner.width, 1),
+        buf,
+    );
     y += 1;
     if y >= bottom {
         return cursor_pos;
@@ -58,7 +63,7 @@ fn render_inner(
     }
     let all = browser::entries(state);
     let vis = usize::from(bottom - y).min(MAX_ITEMS);
-    let off = browser.selected.saturating_add(1).saturating_sub(vis);
+    let off = panes::scroll_offset(browser.selected, vis);
     for (row_idx, &entry_idx) in browser.matches.iter().enumerate().skip(off).take(vis) {
         if let Some(&entry) = all.get(entry_idx) {
             let row = Rect::new(inner.x, y, inner.width, 1);
@@ -67,31 +72,6 @@ fn render_inner(
         }
     }
     cursor_pos
-}
-
-fn render_query(browser: &ScriptBrowserState, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
-    let prefix = "> ";
-    let avail = usize::from(area.width).saturating_sub(prefix.len());
-    let cur_disp: usize = browser.query.chars().map(|c| c.width().unwrap_or(0)).sum();
-    let scroll = cur_disp.saturating_add(1).saturating_sub(avail);
-    let mut disp = 0_usize;
-    let visible: String = browser
-        .query
-        .chars()
-        .filter(|c| {
-            disp += c.width().unwrap_or(0);
-            disp > scroll
-        })
-        .collect();
-    let line = Line::from(vec![
-        Span::styled(prefix, theme::OVERLAY.patch(theme::SUBTEXT)),
-        Span::styled(visible, theme::OVERLAY),
-    ]);
-    Paragraph::new(line).style(theme::OVERLAY).render(area, buf);
-    let x = area.x
-        + u16::try_from(prefix.len() + (cur_disp - scroll).min(avail.saturating_sub(1)))
-            .unwrap_or(0);
-    (x < area.right()).then_some((x, area.y))
 }
 
 fn render_row(entry: ScriptEntry<'_>, state: &State, selected: bool, area: Rect, buf: &mut Buffer) {

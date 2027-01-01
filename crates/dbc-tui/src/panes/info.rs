@@ -1,9 +1,9 @@
 //! Informational modal overlay renderer (for example `:help`).
 
+use dbc_app::theme::mocha;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint as C, Layout, Rect};
-use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 
 use crate::{panes, theme};
@@ -18,9 +18,7 @@ pub fn render_info(title: &str, body: &str, area: Rect, buf: &mut Buffer) {
     if area.is_empty() {
         return;
     }
-    let w = u16::try_from(((u32::from(area.width) * 70) / 100).max(40))
-        .unwrap_or(area.width)
-        .min(area.width);
+    let w = panes::scaled_dim(area.width, 70, 40);
     let inner_w = usize::from(w.saturating_sub(2)).max(1);
     let body_rows: usize = body
         .lines()
@@ -36,8 +34,7 @@ pub fn render_info(title: &str, body: &str, area: Rect, buf: &mut Buffer) {
             .style(theme::OVERLAY)
             .wrap(Wrap { trim: false })
             .render(body_area, buf);
-        let hint_style = theme::OVERLAY.fg(theme::MUTED.fg.unwrap_or_default());
-        Paragraph::new(Line::styled("Esc / Enter / q = close", hint_style)).render(hint_area, buf);
+        panes::render_hint("Esc / Enter / q = close", mocha::SUBTEXT0, hint_area, buf);
     } else {
         Paragraph::new(body)
             .style(theme::OVERLAY)
