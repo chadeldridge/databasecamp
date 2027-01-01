@@ -1,6 +1,6 @@
 //! Schema introspection for PostgreSQL connections.
 
-use datagear::{ColumnNode, DriverError, SchemaNode, SchemaTree, TableKind, TableNode};
+use datagear::{ColumnNode, DriverError, SchemaTree, TableKind};
 use tokio_postgres::Client;
 
 use crate::error;
@@ -43,39 +43,18 @@ fn relkind_to_table_kind(relkind: &str) -> TableKind {
 
 /// Folds ordered catalog rows into a [`SchemaTree`].
 pub(crate) fn build_tree(rows: Vec<IntrospectRow>) -> SchemaTree {
-    let mut schemas: Vec<SchemaNode> = Vec::new();
-
-    for row in rows {
-        let s_idx = if schemas.last().is_some_and(|s| s.name == row.schema) {
-            schemas.len() - 1
-        } else {
-            schemas.push(SchemaNode {
-                name: row.schema,
-                tables: Vec::new(),
-            });
-            schemas.len() - 1
-        };
-        let tables = &mut schemas[s_idx].tables;
-
-        let t_idx = if tables.last().is_some_and(|t| t.name == row.table) {
-            tables.len() - 1
-        } else {
-            tables.push(TableNode {
-                name: row.table,
-                kind: relkind_to_table_kind(&row.relkind),
-                columns: Vec::new(),
-            });
-            tables.len() - 1
-        };
-
-        tables[t_idx].columns.push(ColumnNode {
-            name: row.column,
-            type_name: row.type_name,
-            nullable: row.nullable,
-        });
-    }
-
-    SchemaTree { schemas }
+    SchemaTree::from_ordered_rows(rows.into_iter().map(|row| {
+        (
+            row.schema,
+            row.table,
+            relkind_to_table_kind(&row.relkind),
+            ColumnNode {
+                name: row.column,
+                type_name: row.type_name,
+                nullable: row.nullable,
+            },
+        )
+    }))
 }
 
 /// Queries system catalogs and builds the [`SchemaTree`] visible on `client`.

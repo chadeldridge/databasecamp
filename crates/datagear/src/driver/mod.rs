@@ -15,7 +15,7 @@ use crate::template::ParamValue;
 
 pub use schema::{ColumnNode, SchemaNode, SchemaTree, TableKind, TableNode};
 pub use tls_mode::TlsMode;
-pub use value::{Column, StatementResult, Value};
+pub use value::{Column, ResultCollector, StatementResult, Value};
 
 /// Network or Unix socket address of a database server.
 #[derive(Clone, PartialEq, Eq, Debug)]

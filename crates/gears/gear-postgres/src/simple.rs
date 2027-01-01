@@ -1,6 +1,6 @@
 use std::pin::pin;
 
-use datagear::{Column, DriverError, StatementResult, Value};
+use datagear::{Column, DriverError, ResultCollector, StatementResult, Value};
 use futures_util::TryStreamExt;
 use tokio_postgres::{Client, SimpleQueryMessage};
 
@@ -13,59 +13,22 @@ pub(crate) enum SimpleEvent {
     CommandComplete(u64),
 }
 
-struct PendingRowSet {
-    columns: Vec<Column>,
-    rows: Vec<Vec<Value>>,
-    total_rows: u64,
-    truncated: bool,
-}
-
-impl PendingRowSet {
-    fn new(names: Vec<String>) -> Self {
-        let columns = names
-            .into_iter()
-            .map(|name| Column {
-                name,
-                type_name: None,
-            })
-            .collect();
-        Self {
-            columns,
-            rows: Vec::new(),
-            total_rows: 0,
-            truncated: false,
-        }
-    }
-
-    fn push_row(&mut self, cells: Vec<Option<String>>, max_rows: usize) {
-        self.total_rows += 1;
-        if self.rows.len() < max_rows {
-            let row = cells
-                .into_iter()
-                .map(|c| c.map_or(Value::Null, Value::Text))
-                .collect();
-            self.rows.push(row);
-        } else {
-            self.truncated = true;
-        }
-    }
-
-    fn into_result(self) -> StatementResult {
-        StatementResult {
-            columns: self.columns,
-            rows: self.rows,
-            rows_affected: None,
-            truncated: self.truncated,
-            total_rows: Some(self.total_rows),
-        }
-    }
+fn new_row_set(names: Vec<String>, max_rows: usize) -> ResultCollector {
+    let columns = names
+        .into_iter()
+        .map(|name| Column {
+            name,
+            type_name: None,
+        })
+        .collect();
+    ResultCollector::new(columns, max_rows)
 }
 
 /// Accumulates simple-query messages into per-statement [`StatementResult`]s,
 /// keeping at most `max_rows` rows per result while counting any remaining rows.
 pub(crate) struct Collector {
     max_rows: usize,
-    pending: Option<PendingRowSet>,
+    pending: Option<ResultCollector>,
     results: Vec<StatementResult>,
 }
 
@@ -82,19 +45,24 @@ impl Collector {
         match event {
             SimpleEvent::RowDescription(names) => {
                 if let Some(prev) = self.pending.take() {
-                    self.results.push(prev.into_result());
+                    self.results.push(prev.finish());
                 }
-                self.pending = Some(PendingRowSet::new(names));
+                self.pending = Some(new_row_set(names, self.max_rows));
             }
             SimpleEvent::Row(cells) => {
                 let pending = self
                     .pending
-                    .get_or_insert_with(|| PendingRowSet::new(Vec::new()));
-                pending.push_row(cells, self.max_rows);
+                    .get_or_insert_with(|| new_row_set(Vec::new(), self.max_rows));
+                pending.push_row_with(|| {
+                    cells
+                        .into_iter()
+                        .map(|c| c.map_or(Value::Null, Value::Text))
+                        .collect()
+                });
             }
             SimpleEvent::CommandComplete(n) => {
                 let result = match self.pending.take() {
-                    Some(pending) => pending.into_result(),
+                    Some(pending) => pending.finish(),
                     None => StatementResult {
                         columns: Vec::new(),
                         rows: Vec::new(),
@@ -110,7 +78,7 @@ impl Collector {
 
     pub(crate) fn finish(mut self) -> Vec<StatementResult> {
         if let Some(pending) = self.pending.take() {
-            self.results.push(pending.into_result());
+            self.results.push(pending.finish());
         }
         self.results
     }

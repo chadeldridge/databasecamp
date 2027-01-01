@@ -117,12 +117,7 @@ pub fn current_dialect(conn: &Conn) -> Option<SqlDialect> {
     let Conn::Connected(info) = conn else {
         return None;
     };
-    match info.driver.as_str() {
-        "postgres" => Some(SqlDialect::postgres()),
-        "mysql" => Some(SqlDialect::mysql()),
-        "bigquery" => Some(SqlDialect::bigquery()),
-        _ => None,
-    }
+    SqlDialect::from_id(&info.driver)
 }
 
 /// Reconstructs the editable script text from a parsed [`ScriptFile`].

@@ -1,4 +1,4 @@
-use datagear::{ColumnNode, DriverError, SchemaNode, SchemaTree, TableKind, TableNode};
+use datagear::{ColumnNode, DriverError, SchemaTree, TableKind};
 use mysql_async::{Conn, Value, prelude::Queryable};
 
 use crate::error;
@@ -14,42 +14,20 @@ ORDER BY c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION";
 pub(crate) type IntrospectRow = (String, String, String, String, String, String);
 
 pub(crate) fn fold(rows: Vec<IntrospectRow>) -> SchemaTree {
-    let mut schemas: Vec<SchemaNode> = Vec::new();
-
-    for (schema, table, table_type, column, column_type, is_nullable) in rows {
-        let schema_node = if let Some(idx) = schemas.iter().position(|s| s.name == schema) {
-            &mut schemas[idx]
-        } else {
-            schemas.push(SchemaNode {
-                name: schema,
-                tables: Vec::new(),
-            });
-            let idx = schemas.len() - 1;
-            &mut schemas[idx]
-        };
-
-        let kind = table_kind(&table_type);
-        let table_node = if let Some(idx) = schema_node.tables.iter().position(|t| t.name == table)
-        {
-            &mut schema_node.tables[idx]
-        } else {
-            schema_node.tables.push(TableNode {
-                name: table,
-                kind,
-                columns: Vec::new(),
-            });
-            let idx = schema_node.tables.len() - 1;
-            &mut schema_node.tables[idx]
-        };
-
-        table_node.columns.push(ColumnNode {
-            name: column,
-            type_name: column_type,
-            nullable: is_nullable.eq_ignore_ascii_case("YES"),
-        });
-    }
-
-    SchemaTree { schemas }
+    SchemaTree::from_ordered_rows(rows.into_iter().map(
+        |(schema, table, table_type, column, column_type, is_nullable)| {
+            (
+                schema,
+                table,
+                table_kind(&table_type),
+                ColumnNode {
+                    name: column,
+                    type_name: column_type,
+                    nullable: is_nullable.eq_ignore_ascii_case("YES"),
+                },
+            )
+        },
+    ))
 }
 
 fn table_kind(table_type: &str) -> TableKind {
