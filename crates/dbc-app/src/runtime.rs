@@ -18,9 +18,9 @@ use datapack::history::{
     HistoryEntry, HistoryOutcome, HistoryStore, HistoryVar, format_utc, history_vars,
 };
 use datapack::script::{
-    Fingerprint, LoadedLibrary, TrustStore, add_approval, all_effective_approvals, library_refs,
-    load_library, load_script, personal_library_dir, prepare, read_approvals_src, revoke_approvals,
-    save_script,
+    Approval, Fingerprint, LoadedLibrary, TrustStore, add_approval, all_effective_approvals,
+    library_refs, load_library, load_script, personal_library_dir, prepare, read_approvals_src,
+    revoke_approvals, save_script,
 };
 use datapack::session::{RunOutcome, Session, SessionContext, SessionError};
 use secrecy::SecretString;
@@ -740,7 +740,21 @@ impl Runtime {
                 }))
             }
             WriteApproval { lib_dir, approval } => {
-                add_approval(&lib_dir, approval).map_err(|e| (None, e.to_string()))?;
+                let approved_at = format_utc(SystemTime::now())
+                    .parse()
+                    .map_err(|e| (None, format!("invalid UTC timestamp: {e}")))?;
+                let stamped = Approval {
+                    script: approval.script,
+                    fingerprint: approval.fingerprint,
+                    modes: approval.modes,
+                    connections: approval.connections,
+                    environments: approval.environments,
+                    approved_by: approval.approved_by,
+                    approved_at,
+                    note: approval.note,
+                    signature: None,
+                };
+                add_approval(&lib_dir, stamped).map_err(|e| (None, e.to_string()))?;
                 Ok(Message::ApprovalWritten {
                     shared: is_shared(&lib_dir),
                     lib_dir,

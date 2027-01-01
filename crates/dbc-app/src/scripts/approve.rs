@@ -3,9 +3,8 @@
 use crate::state::{Conn, Overlay, State};
 use crate::{editor::TabOrigin, effect::Effect, input::Key, input::KeyCode, scripts::browser};
 use datagear::{AccessMode, Classified, template::VarDecl};
-use datapack::history::format_utc;
-use datapack::script::{Approval, Fingerprint, load_script, parse_script, prepare};
-use std::{collections::BTreeMap, path::PathBuf, time::SystemTime};
+use datapack::script::{Fingerprint, load_script, parse_script, prepare};
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// Mandatory notice shown on every overlay that grants or explains an approval.
 pub const SAFEGUARD_NOTICE: &str = "Approvals and access modes are application safeguards, not database permissions. Anyone who can edit these files can change them; use database logins and grants for real access control.";
@@ -37,6 +36,18 @@ pub struct ApproveState {
     pub note: String,
     pub focus: ApproveField,
     pub confirm: bool,
+}
+
+/// Un-stamped approval payload emitted by [`crate::update()`] before the runtime sets `approved_at`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ApprovalDraft {
+    pub script: String,
+    pub fingerprint: Fingerprint,
+    pub modes: Vec<AccessMode>,
+    pub connections: Vec<String>,
+    pub environments: Vec<String>,
+    pub approved_by: String,
+    pub note: Option<String>,
 }
 
 pub(crate) fn request(s: &mut State, approve: bool) -> Vec<Effect> {
@@ -209,7 +220,7 @@ fn edit_field(ap: &mut ApproveState, code: KeyCode) {
     }
 }
 
-fn build_approval(ap: &ApproveState) -> Result<Approval, &'static str> {
+fn build_approval(ap: &ApproveState) -> Result<ApprovalDraft, &'static str> {
     let cl = |xs: &[String]| -> Vec<String> {
         xs.iter()
             .map(|s| s.trim())
@@ -224,18 +235,13 @@ fn build_approval(ap: &ApproveState) -> Result<Approval, &'static str> {
     let rel = ap.script_id.split_once('/').map_or(&*ap.script_id, |x| x.1);
     let script = format!("{}.sql", rel.strip_suffix(".sql").unwrap_or(rel));
     let note = (!ap.note.trim().is_empty()).then(|| ap.note.trim().into());
-    let approved_at = format_utc(SystemTime::now())
-        .parse()
-        .expect("valid RFC 3339");
-    Ok(Approval {
+    Ok(ApprovalDraft {
         script,
         fingerprint: ap.fingerprint.clone(),
         modes: ap.modes.clone(),
         connections,
         environments,
         approved_by: ap.approved_by.trim().into(),
-        approved_at,
         note,
-        signature: None,
     })
 }

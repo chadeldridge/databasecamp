@@ -10,11 +10,16 @@ use ratatui::{Frame, style::Modifier};
 
 const HINT: &str = "Tab/Up/Down = move   v/e/m/a = modes   y + Enter = confirm   Esc = cancel";
 
+fn modal_dim(dim: u16, min: u32) -> u16 {
+    u16::try_from(((u32::from(dim) * 92) / 100).max(min))
+        .unwrap_or(dim)
+        .min(dim)
+}
+
 /// Renders the script approval review overlay into `frame`.
 pub fn render(ap: &ApproveState, frame: &mut Frame) {
     let area = frame.area();
-    let mw = (area.width * 92 / 100).clamp(60.min(area.width), area.width);
-    let mh = (area.height * 92 / 100).clamp(20.min(area.height), area.height);
+    let (mw, mh) = (modal_dim(area.width, 60), modal_dim(area.height, 20));
     let Some(r) = panes::modal_inner_buf(
         &format!(" Approve Script: {} ", ap.script_id),
         mw,

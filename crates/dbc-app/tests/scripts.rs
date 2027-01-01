@@ -592,3 +592,125 @@ fn help_modes_shows_notice() {
         "help modes body missing safeguard notice: {body}"
     );
 }
+
+fn assert_rfc3339_utc(ts: &str) {
+    let b = ts.as_bytes();
+    assert_eq!(b.len(), 20, "expected RFC 3339 UTC timestamp, got {ts:?}");
+    assert!(
+        b[4] == b'-'
+            && b[7] == b'-'
+            && b[10] == b'T'
+            && b[13] == b':'
+            && b[16] == b':'
+            && b[19] == b'Z',
+        "expected YYYY-MM-DDTHH:MM:SSZ, got {ts:?}"
+    );
+    assert!(
+        [0..4, 5..7, 8..10, 11..13, 14..16, 17..19]
+            .into_iter()
+            .all(|r| b[r].iter().all(u8::is_ascii_digit)),
+        "non-digit in timestamp {ts:?}"
+    );
+}
+
+#[tokio::test]
+async fn approve_emits_draft_and_runtime_stamps_utc() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use datagear::{AccessMode, Classified, StatementKind, sql::SqlDialect};
+    use datapack::credential::MemoryStore;
+    use datapack::registry::GearRegistry;
+    use datapack::script::{load_script, prepare, read_approvals_src};
+    use datapack::session::SessionContext;
+    use dbc_app::{ApprovalDraft, ApproveField, ApproveState, Runtime};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let lib_dir = tmp.path().join("team");
+    std::fs::create_dir(&lib_dir).expect("mkdir");
+
+    let sql = "DELETE FROM sessions WHERE id = 1;";
+    let d = SqlDialect::postgres();
+    let fp = prepare(load_script(sql, &d).expect("load"), &d)
+        .expect("prepare")
+        .fingerprint()
+        .clone();
+    let ap = ApproveState {
+        script_id: "team/cleanup".into(),
+        lib_dir: lib_dir.clone(),
+        sql: sql.into(),
+        statements: vec![Classified {
+            index: 0,
+            kind: StatementKind::DataWrite,
+            sql: sql.into(),
+        }],
+        vars: std::collections::BTreeMap::new(),
+        fingerprint: fp.clone(),
+        modes: vec![AccessMode::View],
+        connections: vec!["prod".into()],
+        environments: vec!["staging".into()],
+        approved_by: "Alice".into(),
+        note: "routine".into(),
+        focus: ApproveField::Confirm,
+        confirm: false,
+    };
+
+    let mut s = State::new(vec![], App::Studio);
+    let _ = send(&mut s, Message::ApprovalPrepared(ap));
+    let _ = send(&mut s, Message::Key(Key::plain(KeyCode::Char('y'))));
+    let fx = send(&mut s, Message::Key(Key::plain(KeyCode::Enter)));
+
+    let [
+        Effect::WriteApproval {
+            lib_dir: got_dir,
+            approval,
+        },
+    ] = fx.as_slice()
+    else {
+        panic!("expected WriteApproval, got {fx:?}");
+    };
+    let draft: &ApprovalDraft = approval;
+    assert_eq!(got_dir, &lib_dir);
+    assert_eq!(
+        draft,
+        &ApprovalDraft {
+            script: "cleanup.sql".into(),
+            fingerprint: fp.clone(),
+            modes: vec![AccessMode::View],
+            connections: vec!["prod".into()],
+            environments: vec!["staging".into()],
+            approved_by: "Alice".into(),
+            note: Some("routine".into()),
+        }
+    );
+
+    let ctx = SessionContext {
+        registry: GearRegistry::new(),
+        secrets: Arc::new(MemoryStore::new()),
+        vault: None,
+        idle_revert: Duration::from_mins(1),
+        runtime_dir: tmp.path().join("rt"),
+    };
+    let rt = Runtime::new(tokio::runtime::Handle::current(), ctx, App::Studio)
+        .with_settings_path(None)
+        .with_trust_path(None);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    rt.spawn(fx[0].clone(), tx);
+    let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("timeout")
+        .expect("msg");
+    assert!(matches!(msg, Message::ApprovalWritten { .. }));
+
+    let src = read_approvals_src(&lib_dir)
+        .expect("read approvals")
+        .expect("approvals.toml created");
+    let parsed = parse_approvals(&src).expect("valid approvals.toml");
+    assert_eq!(parsed.approvals.len(), 1);
+    let saved = &parsed.approvals[0];
+    assert_eq!(saved.fingerprint, fp);
+    assert_eq!(saved.script, "cleanup.sql");
+    assert_eq!(saved.note.as_deref(), Some("routine"));
+    assert_eq!(saved.signature, None);
+    assert_rfc3339_utc(&saved.approved_at.to_string());
+}
