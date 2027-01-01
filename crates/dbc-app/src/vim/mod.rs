@@ -259,10 +259,7 @@ impl VimState {
     /// [`EditorMsg::EndUndoGroup`] when an insert-session undo group was open or a cursor
     /// restoration when cancelling an in-progress search prompt.
     pub fn leave_insert(&mut self) -> Option<Message> {
-        self.count = None;
-        self.prefix = PendingPrefix::None;
-        self.pending_op = None;
-        self.register = None;
+        self.clear_transient();
         self.recording = None;
         if let Some(input) = self.search_input.take() {
             self.mode = VimMode::Normal;
@@ -284,11 +281,15 @@ impl VimState {
         }
     }
 
-    fn clear_pending(&mut self) {
+    const fn clear_transient(&mut self) {
         self.count = None;
         self.prefix = PendingPrefix::None;
         self.pending_op = None;
         self.register = None;
+    }
+
+    fn clear_pending(&mut self) {
+        self.clear_transient();
         self.search_input = None;
     }
 }
@@ -621,16 +622,20 @@ fn cancel_op(vim: &mut VimState) -> Vec<Message> {
 
 fn abort_pending(vim: &mut VimState) -> Vec<Message> {
     if matches!(vim.mode, VimMode::Visual(_)) {
-        vim.count = None;
-        vim.prefix = PendingPrefix::None;
-        vim.register = None;
+        vim.clear_transient();
         Vec::new()
     } else {
         cancel_op(vim)
     }
 }
 
-fn finish_motion(vim: &mut VimState, buf: &Buffer, m: Motion) -> Vec<Message> {
+fn finish_target(
+    vim: &mut VimState,
+    buf: &Buffer,
+    is_line_end: bool,
+    is_vertical: bool,
+    compute: impl FnOnce(Option<Operator>, usize, Option<usize>) -> Option<Target>,
+) -> Vec<Message> {
     let mc = vim.count.take();
     if let VimMode::Visual(kind) = vim.mode {
         vim.register = None;
@@ -639,27 +644,44 @@ fn finish_motion(vim: &mut VimState, buf: &Buffer, m: Motion) -> Vec<Message> {
         } else {
             buf.goal_col()
         };
-        let Some(mut t) = motion::apply(m, buf, buf.cursor(), mc.unwrap_or(0), goal) else {
+        let Some(mut t) = compute(None, mc.unwrap_or(0), goal) else {
             return Vec::new();
         };
         if kind == VisualKind::Block {
-            if m == Motion::LineEnd {
+            if is_line_end {
                 vim.visual_dollar = true;
                 t.desired_col = Some(usize::MAX);
-            } else if !matches!(m, Motion::Up | Motion::Down) {
+            } else if !is_vertical {
                 vim.visual_dollar = false;
             }
+        } else {
+            vim.visual_dollar = false;
         }
         return visual_move(vim, buf, kind, t);
     }
     let Some(p) = vim.pending_op else {
         vim.register = None;
-        return apply_motion(buf, m, mc.unwrap_or(0));
+        return target_to_msgs(compute(None, mc.unwrap_or(0), buf.goal_col()));
     };
     let count = combine_opt_counts(p.op_count, mc);
-    let r = operator::motion_target(p.op, m, buf, count.unwrap_or(0))
+    let r = compute(Some(p.op), count.unwrap_or(0), buf.goal_col())
         .map(|t| operator::range_for(&t, buf.cursor(), buf));
     finish_op(vim, p.op, r, count, buf)
+}
+
+fn finish_motion(vim: &mut VimState, buf: &Buffer, m: Motion) -> Vec<Message> {
+    let is_line_end = m == Motion::LineEnd;
+    let is_vertical = matches!(m, Motion::Up | Motion::Down);
+    finish_target(
+        vim,
+        buf,
+        is_line_end,
+        is_vertical,
+        |op, count, goal| match op {
+            Some(op) => operator::motion_target(op, m, buf, count),
+            None => motion::apply(m, buf, buf.cursor(), count, goal),
+        },
+    )
 }
 
 fn finish_find(
@@ -669,22 +691,9 @@ fn finish_find(
     ch: char,
     skip: bool,
 ) -> Vec<Message> {
-    let mc = vim.count.take();
-    if let VimMode::Visual(kind) = vim.mode {
-        let Some(t) = motion::apply_find(k, ch, buf, buf.cursor(), mc.unwrap_or(0), skip) else {
-            return Vec::new();
-        };
-        vim.visual_dollar = false;
-        return visual_move(vim, buf, kind, t);
-    }
-    let Some(p) = vim.pending_op else {
-        vim.register = None;
-        return apply_find_motion(buf, k, ch, mc.unwrap_or(0), skip);
-    };
-    let count = combine_opt_counts(p.op_count, mc);
-    let r = motion::apply_find(k, ch, buf, buf.cursor(), count.unwrap_or(0), skip)
-        .map(|t| operator::range_for(&t, buf.cursor(), buf));
-    finish_op(vim, p.op, r, count, buf)
+    finish_target(vim, buf, false, false, |_, count, _| {
+        motion::apply_find(k, ch, buf, buf.cursor(), count, skip)
+    })
 }
 
 fn finish_op(
@@ -1019,7 +1028,7 @@ fn handle_normal_mode_entry(
         }
         KeyCode::Char('A') => enter(vim, VimMode::Insert, vec![begin, move_to(line_end)]),
         KeyCode::Char('I') => {
-            let target = first_non_blank(buf, line);
+            let target = motion::first_non_blank(buf, line);
             enter(vim, VimMode::Insert, vec![begin, move_to(target)])
         }
         KeyCode::Char('o') => enter(
@@ -1066,27 +1075,6 @@ const fn normal_motion(code: KeyCode) -> Option<Motion> {
         KeyCode::Char('{') => Some(Motion::ParagraphBack),
         _ => None,
     }
-}
-
-fn apply_motion(buf: &Buffer, m: Motion, count: usize) -> Vec<Message> {
-    target_to_msgs(motion::apply(m, buf, buf.cursor(), count, buf.goal_col()))
-}
-
-fn apply_find_motion(
-    buf: &Buffer,
-    kind: FindKind,
-    ch: char,
-    count: usize,
-    skip_adjacent: bool,
-) -> Vec<Message> {
-    target_to_msgs(motion::apply_find(
-        kind,
-        ch,
-        buf,
-        buf.cursor(),
-        count,
-        skip_adjacent,
-    ))
 }
 
 fn target_to_msgs(target: Option<Target>) -> Vec<Message> {
@@ -1291,17 +1279,6 @@ fn handle_insert(vim: &mut VimState, buf: &Buffer, key: Key, replace: bool) -> V
         }
         _ => Vec::new(),
     }
-}
-
-fn first_non_blank(buf: &Buffer, line: usize) -> usize {
-    let start = buf.line_to_char(line);
-    let len = buf.line_len(line);
-    (0..len)
-        .find(|&off| {
-            buf.char_at(start + off)
-                .is_some_and(|c| !matches!(c, ' ' | '\t'))
-        })
-        .map_or(start + len, |off| start + off)
 }
 
 pub(crate) const fn move_to(cursor: usize) -> Message {

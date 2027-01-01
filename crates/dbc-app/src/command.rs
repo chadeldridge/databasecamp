@@ -87,7 +87,6 @@ pub enum CommandId {
 /// Expected kind for a command argument.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ArgKind {
-    None,
     Connection,
     Mode,
     FocusTarget,
@@ -317,121 +316,83 @@ pub fn for_app(app: App) -> impl Iterator<Item = &'static CommandSpec> {
 ///
 /// Returns [`CommandError`] when `!` is disallowed, a required argument is missing,
 /// an argument value is invalid, or unexpected extra arguments are passed.
-pub fn to_message(id: CommandId, args: &Args) -> Result<Message, CommandError> {
-    let s = spec(id);
-    if args.bang && !s.bang {
-        return Err(CommandError::NoBang(s.name));
-    }
-    if let Some(msg) = simple_message(id) {
-        reject_extra(s.name, &args.values, 0)?;
-        return Ok(msg);
-    }
-    let vals = args.values.as_slice();
-    match id {
-        CommandId::Set => return Ok(Message::Set(args.values.clone())),
-        CommandId::Help => return Ok(Message::Help((!vals.is_empty()).then(|| vals.join(" ")))),
-        CommandId::ExportCsv => {
-            reject_extra(s.name, vals, 2)?;
-            let fmt = require_arg(s.name, vals, 0, "format")?;
-            if fmt != "csv" {
-                return Err(invalid_arg(s.name, "format", fmt));
-            }
-            let path = require_arg(s.name, vals, 1, "path")?;
-            return Ok(Message::ExportCsv {
-                path: PathBuf::from(path),
-                overwrite: args.bang,
-            });
-        }
-        CommandId::SaveScript => {
-            reject_extra(s.name, vals, 1)?;
-            return Ok(Message::SaveScript(vals.first().cloned()));
-        }
-        CommandId::RunScript => {
-            reject_extra(s.name, vals, 1)?;
-            return Ok(Message::RunScript(vals.first().cloned()));
-        }
-        _ => {}
-    }
-    reject_extra(s.name, vals, 1)?;
-    match id {
-        CommandId::Connect => Ok(Message::Connect(
-            require_arg(s.name, vals, 0, "connection")?.to_owned(),
-        )),
-        CommandId::Mode => {
-            let raw = require_arg(s.name, vals, 0, "mode")?;
-            AccessMode::from_str(raw)
-                .map(Message::RequestMode)
-                .map_err(|_| invalid_arg(s.name, "mode", raw))
-        }
-        CommandId::Focus => Ok(Message::Focus(parse_focus(
-            s.name,
-            require_arg(s.name, vals, 0, "pane")?,
-        )?)),
-        CommandId::SelectTab => Ok(Message::Tabs(EditorTabsMsg::Select(parse_arg(
-            s.name, vals, "index",
-        )?))),
-        CommandId::GridSelectTab => Ok(Message::Grid(GridMsg::SelectTab(parse_arg(
-            s.name, vals, "index",
-        )?))),
-        CommandId::OpenFile => Ok(Message::OpenFile(PathBuf::from(require_arg(
-            s.name, vals, 0, "path",
-        )?))),
-        CommandId::ListMove => Ok(Message::Connections(ListMsg::Move(parse_arg(
-            s.name, vals, "delta",
-        )?))),
-        CommandId::TreeMove => Ok(Message::Schema(TreeMsg::Move(parse_arg(
-            s.name, vals, "delta",
-        )?))),
-        CommandId::GridMove => Ok(Message::Grid(GridMsg::Move(parse_grid_motion(
-            s.name,
-            require_arg(s.name, vals, 0, "direction")?,
-        )?))),
-        CommandId::TrustLibrary => Ok(Message::TrustLibrary(
-            require_arg(s.name, vals, 0, "label")?.to_owned(),
-        )),
-        CommandId::UntrustLibrary => Ok(Message::UntrustLibrary(
-            require_arg(s.name, vals, 0, "target")?.to_owned(),
-        )),
-        _ => Err(CommandError::Unavailable(format!(
-            "`{}` has no message mapping",
-            s.name
-        ))),
-    }
-}
-
 #[rustfmt::skip]
-fn simple_message(id: CommandId) -> Option<Message> {
+#[allow(clippy::too_many_lines)]
+pub fn to_message(id: CommandId, args: &Args) -> Result<Message, CommandError> {
     use CommandId as I;
     use EditorTabsMsg as T;
     use GridMsg as G;
     use ListMsg as L;
     use Message as M;
     use TreeMsg as Tr;
-    Some(match id {
-        I::Palette => M::OpenPalette { prefill: String::new() },
-        I::Disconnect => M::Disconnect, I::Run => M::Run, I::RunAtCursor => M::RunAtCursor,
-        I::RunSelection => M::RunSelection, I::Cancel => M::Cancel, I::ReloadSchema => M::LoadSchema,
-        I::ToggleVim => M::ToggleVim, I::Quit => M::Quit,
-        I::NewTab => M::Tabs(T::New), I::CloseTab => M::Tabs(T::Close), I::ReopenTab => M::Tabs(T::ReopenClosed),
-        I::NextTab => M::Tabs(T::Next), I::PrevTab => M::Tabs(T::Prev), I::SelectLastTab => M::Tabs(T::SelectLast),
-        I::ListFirst => M::Connections(L::First), I::ListLast => M::Connections(L::Last),
-        I::ListHalfPageDown => M::Connections(L::HalfPageDown), I::ListHalfPageUp => M::Connections(L::HalfPageUp),
-        I::ListActivate => M::Connections(L::Activate),
-        I::TreeFirst => M::Schema(Tr::First), I::TreeLast => M::Schema(Tr::Last),
-        I::TreeHalfPageDown => M::Schema(Tr::HalfPageDown), I::TreeHalfPageUp => M::Schema(Tr::HalfPageUp),
-        I::TreeExpand => M::Schema(Tr::Expand), I::TreeCollapse => M::Schema(Tr::Collapse), I::TreeToggle => M::Schema(Tr::Toggle),
-        I::GridToggleVisual => M::Grid(G::ToggleVisual), I::GridYank => M::Grid(G::YankCell), I::GridYankRow => M::Grid(G::YankRow),
-        I::GridNextTab => M::Grid(G::NextTab), I::GridPrevTab => M::Grid(G::PrevTab), I::GridSelectLastTab => M::Grid(G::SelectLastTab),
-        I::ConfirmYes => M::ConfirmYes, I::ConfirmNo => M::ConfirmNo,
-        I::RunChoiceSingle => M::ConfirmRunChoice(RunChoice::Single), I::RunChoiceSequence => M::ConfirmRunChoice(RunChoice::Sequence),
-        I::RunChoicePrev => M::RunChoicePrev, I::RunChoiceNext => M::RunChoiceNext,
-        I::RunChoiceConfirm => M::RunChoiceConfirm, I::RunChoiceCancel => M::RunChoiceCancel,
-        I::PaneSearchOpen => M::PaneSearchOpen, I::PaneSearchNext => M::PaneSearchNext, I::PaneSearchPrev => M::PaneSearchPrev,
-        I::Scripts => M::OpenScriptBrowser, I::ReloadScripts => M::ReloadScripts,
-        I::History => M::OpenHistory,
-        I::ApproveScript => M::ApproveScript, I::RevokeApproval => M::RevokeApproval,
-        _ => return None,
-    })
+    let s = spec(id);
+    if args.bang && !s.bang {
+        return Err(CommandError::NoBang(s.name));
+    }
+    let vals = args.values.as_slice();
+    let no_args = |msg: Message| -> Result<Message, CommandError> {
+        reject_extra(s.name, vals, 0)?;
+        Ok(msg)
+    };
+    let opt_one = || -> Result<Option<String>, CommandError> {
+        reject_extra(s.name, vals, 1)?;
+        Ok(vals.first().cloned())
+    };
+    let one_arg = |arg: &'static str| -> Result<&str, CommandError> {
+        reject_extra(s.name, vals, 1)?;
+        require_arg(s.name, vals, 0, arg)
+    };
+    match id {
+        I::Palette => no_args(M::OpenPalette { prefill: String::new() }),
+        I::Disconnect => no_args(M::Disconnect), I::Run => no_args(M::Run), I::RunAtCursor => no_args(M::RunAtCursor),
+        I::RunSelection => no_args(M::RunSelection), I::Cancel => no_args(M::Cancel), I::ReloadSchema => no_args(M::LoadSchema),
+        I::ToggleVim => no_args(M::ToggleVim), I::Quit => no_args(M::Quit),
+        I::NewTab => no_args(M::Tabs(T::New)), I::CloseTab => no_args(M::Tabs(T::Close)), I::ReopenTab => no_args(M::Tabs(T::ReopenClosed)),
+        I::NextTab => no_args(M::Tabs(T::Next)), I::PrevTab => no_args(M::Tabs(T::Prev)), I::SelectLastTab => no_args(M::Tabs(T::SelectLast)),
+        I::ListFirst => no_args(M::Connections(L::First)), I::ListLast => no_args(M::Connections(L::Last)),
+        I::ListHalfPageDown => no_args(M::Connections(L::HalfPageDown)), I::ListHalfPageUp => no_args(M::Connections(L::HalfPageUp)),
+        I::ListActivate => no_args(M::Connections(L::Activate)),
+        I::TreeFirst => no_args(M::Schema(Tr::First)), I::TreeLast => no_args(M::Schema(Tr::Last)),
+        I::TreeHalfPageDown => no_args(M::Schema(Tr::HalfPageDown)), I::TreeHalfPageUp => no_args(M::Schema(Tr::HalfPageUp)),
+        I::TreeExpand => no_args(M::Schema(Tr::Expand)), I::TreeCollapse => no_args(M::Schema(Tr::Collapse)), I::TreeToggle => no_args(M::Schema(Tr::Toggle)),
+        I::GridToggleVisual => no_args(M::Grid(G::ToggleVisual)), I::GridYank => no_args(M::Grid(G::YankCell)), I::GridYankRow => no_args(M::Grid(G::YankRow)),
+        I::GridNextTab => no_args(M::Grid(G::NextTab)), I::GridPrevTab => no_args(M::Grid(G::PrevTab)), I::GridSelectLastTab => no_args(M::Grid(G::SelectLastTab)),
+        I::ConfirmYes => no_args(M::ConfirmYes), I::ConfirmNo => no_args(M::ConfirmNo),
+        I::RunChoiceSingle => no_args(M::ConfirmRunChoice(RunChoice::Single)), I::RunChoiceSequence => no_args(M::ConfirmRunChoice(RunChoice::Sequence)),
+        I::RunChoicePrev => no_args(M::RunChoicePrev), I::RunChoiceNext => no_args(M::RunChoiceNext),
+        I::RunChoiceConfirm => no_args(M::RunChoiceConfirm), I::RunChoiceCancel => no_args(M::RunChoiceCancel),
+        I::PaneSearchOpen => no_args(M::PaneSearchOpen), I::PaneSearchNext => no_args(M::PaneSearchNext), I::PaneSearchPrev => no_args(M::PaneSearchPrev),
+        I::Scripts => no_args(M::OpenScriptBrowser), I::ReloadScripts => no_args(M::ReloadScripts),
+        I::History => no_args(M::OpenHistory),
+        I::ApproveScript => no_args(M::ApproveScript), I::RevokeApproval => no_args(M::RevokeApproval),
+        I::Set => Ok(M::Set(args.values.clone())),
+        I::Help => Ok(M::Help((!vals.is_empty()).then(|| vals.join(" ")))),
+        I::SaveScript => Ok(M::SaveScript(opt_one()?)),
+        I::RunScript => Ok(M::RunScript(opt_one()?)),
+        I::ExportCsv => {
+            reject_extra(s.name, vals, 2)?;
+            let fmt = require_arg(s.name, vals, 0, "format")?;
+            if fmt != "csv" {
+                return Err(invalid_arg(s.name, "format", fmt));
+            }
+            let path = require_arg(s.name, vals, 1, "path")?;
+            Ok(M::ExportCsv { path: PathBuf::from(path), overwrite: args.bang })
+        }
+        I::Connect => Ok(M::Connect(one_arg("connection")?.to_owned())),
+        I::Mode => {
+            let raw = one_arg("mode")?;
+            AccessMode::from_str(raw).map(M::RequestMode).map_err(|_| invalid_arg(s.name, "mode", raw))
+        }
+        I::Focus => Ok(M::Focus(parse_focus(s.name, one_arg("pane")?)?)),
+        I::SelectTab => Ok(M::Tabs(T::Select(parse_one(s.name, vals, "index")?))),
+        I::GridSelectTab => Ok(M::Grid(G::SelectTab(parse_one(s.name, vals, "index")?))),
+        I::OpenFile => Ok(M::OpenFile(PathBuf::from(one_arg("path")?))),
+        I::ListMove => Ok(M::Connections(L::Move(parse_one(s.name, vals, "delta")?))),
+        I::TreeMove => Ok(M::Schema(Tr::Move(parse_one(s.name, vals, "delta")?))),
+        I::GridMove => Ok(M::Grid(G::Move(parse_grid_motion(s.name, one_arg("direction")?)?))),
+        I::TrustLibrary => Ok(M::TrustLibrary(one_arg("label")?.to_owned())),
+        I::UntrustLibrary => Ok(M::UntrustLibrary(one_arg("target")?.to_owned())),
+    }
 }
 
 fn require_arg<'a>(
@@ -461,11 +422,12 @@ fn invalid_arg(command: &'static str, arg: &'static str, value: &str) -> Command
     }
 }
 
-fn parse_arg<T: FromStr>(
+fn parse_one<T: FromStr>(
     command: &'static str,
     values: &[String],
     arg: &'static str,
 ) -> Result<T, CommandError> {
+    reject_extra(command, values, 1)?;
     let raw = require_arg(command, values, 0, arg)?;
     raw.parse().map_err(|_| invalid_arg(command, arg, raw))
 }
@@ -514,7 +476,7 @@ mod tests {
             ArgKind::Path => "/tmp/x",
             ArgKind::SetExpr => "vim_mode",
             ArgKind::Direction => "down",
-            ArgKind::None | ArgKind::Rest => "x",
+            ArgKind::Rest => "x",
         }
         .into()
     }

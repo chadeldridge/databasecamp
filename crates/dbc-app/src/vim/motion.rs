@@ -361,7 +361,7 @@ pub(crate) fn last_grapheme(buf: &Buffer, line: usize) -> usize {
     }
 }
 
-fn first_non_blank(buf: &Buffer, line: usize) -> usize {
+pub(crate) fn first_non_blank(buf: &Buffer, line: usize) -> usize {
     let start = buf.line_to_char(line);
     let len = buf.line_len(line);
     (0..len)

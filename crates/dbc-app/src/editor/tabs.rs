@@ -130,6 +130,22 @@ impl EditorTabs {
         id
     }
 
+    /// Returns a shared reference to the active tab.
+    #[must_use]
+    pub fn active_tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    /// Returns a mutable reference to the active tab.
+    pub fn active_tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    /// Returns a mutable reference to the open tab with `id`, if present.
+    pub fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
     /// Returns a shared reference to the active tab's [`EditorState`].
     #[must_use]
     pub fn current(&self) -> &EditorState {
