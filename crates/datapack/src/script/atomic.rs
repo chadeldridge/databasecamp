@@ -19,10 +19,31 @@ use std::path::Path;
 /// Returns any I/O error from creating the parent directory, reading existing
 /// permissions, creating/writing/syncing the temporary file, or persisting it.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
+    write_atomic_inner(path, bytes, mode, false)
+}
+
+/// Atomically creates `path` with `bytes` without replacing an existing file.
+///
+/// Semantics match [`write_atomic`], except `persist_noclobber` is used so an
+/// existing file is left untouched and [`std::io::ErrorKind::AlreadyExists`] is
+/// returned instead.
+///
+/// # Errors
+///
+/// Returns any I/O error from creating the parent directory, reading existing
+/// permissions, creating/writing/syncing the temporary file, or persisting it
+/// (including [`std::io::ErrorKind::AlreadyExists`] if `path` already exists).
+pub fn write_atomic_noclobber(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    write_atomic_inner(path, bytes, mode, true)
+}
+
+fn write_atomic_inner(
+    path: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    no_clobber: bool,
+) -> std::io::Result<()> {
+    let parent = parent_dir(path);
     if !parent.exists() {
         if mode.is_some_and(|m| m.trailing_zeros() >= 6) {
             create_private_dir(parent)?;
@@ -34,12 +55,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Re
     apply_mode(tmp.as_file(), path, mode)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
+    if no_clobber {
+        tmp.persist_noclobber(path).map_err(|e| e.error)?;
+    } else {
+        tmp.persist(path).map_err(|e| e.error)?;
+    }
     Ok(())
 }
 
+pub(crate) fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
 #[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -48,7 +80,7 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 

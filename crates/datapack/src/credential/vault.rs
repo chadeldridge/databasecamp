@@ -10,6 +10,7 @@ use secrecy::ExposeSecret;
 use zeroize::Zeroizing;
 
 use super::{CredentialKey, SecretStore, SecretString, StoreError};
+use crate::script::atomic::{write_atomic, write_atomic_noclobber};
 
 type Table = HashMap<CredentialKey, SecretString>;
 
@@ -210,47 +211,11 @@ fn write_table(
     no_clobber: bool,
 ) -> Result<(), StoreError> {
     let encrypted = encrypt_table(table, passphrase)?;
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    if !parent.exists() {
-        create_private_dir(parent)?;
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    set_private_mode(tmp.as_file())?;
-    tmp.write_all(&encrypted)?;
-    tmp.as_file().sync_all()?;
     if no_clobber {
-        tmp.persist_noclobber(path).map_err(|e| e.error)?;
+        write_atomic_noclobber(path, &encrypted, Some(0o600))?;
     } else {
-        tmp.persist(path).map_err(|e| e.error)?;
+        write_atomic(path, &encrypted, Some(0o600))?;
     }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(dir)
-}
-
-#[cfg(unix)]
-fn set_private_mode(file: &fs::File) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn set_private_mode(_file: &fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
