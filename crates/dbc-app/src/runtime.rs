@@ -32,7 +32,7 @@ use crate::editor::TabId;
 use crate::effect::Effect;
 use crate::message::{Message, ModeChangeReason};
 use crate::scripts::{ApproveField, ApproveState};
-use crate::settings::{Settings, default_settings_path, parse_settings, render_settings};
+use crate::settings::{Settings, default_settings_path, load_settings_file, render_settings};
 use crate::state::{ConnInfo, ScriptCheck};
 
 const NOT_CONNECTED: &str = "not connected";
@@ -940,31 +940,15 @@ fn load_shared_library_dirs(settings_path: Option<&Path>) -> Vec<PathBuf> {
     let Some(path) = settings_path else {
         return Vec::new();
     };
-    let label = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or("settings.toml");
-    let src = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(err) => {
-            tracing::warn!(path = %path.display(), error = %err, "failed to read settings.toml for script libraries");
-            return Vec::new();
-        }
-    };
-    match parse_settings(&src, label) {
-        Ok(settings) => {
-            let dir = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            settings.library_dirs(dir)
-        }
-        Err(err) => {
-            tracing::warn!(path = %path.display(), error = %err, "failed to parse settings.toml for script libraries");
-            Vec::new()
-        }
+    let (settings, err) = load_settings_file(Some(path));
+    if err.is_some() {
+        return Vec::new();
     }
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    settings.library_dirs(dir)
 }
 
 async fn complete_path(prefix: String, tx: &mpsc::UnboundedSender<Message>) {
