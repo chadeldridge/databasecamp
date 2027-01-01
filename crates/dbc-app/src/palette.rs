@@ -4,6 +4,7 @@ pub mod cmdline;
 pub mod complete;
 pub mod ex;
 pub mod fuzzy;
+pub(crate) mod handle;
 
 use nucleo::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo::{Config, Matcher};
