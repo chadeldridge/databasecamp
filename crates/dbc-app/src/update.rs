@@ -1,6 +1,7 @@
 //! Pure TEA state transition function.
 
 mod ex;
+mod search;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -21,11 +22,10 @@ use crate::keymap::{self, Args, CommandId, Context, KEY_SEQUENCE_TIMEOUT, Resolu
 use crate::message::{GridMsg, Message, ModeChangeReason, PasteSpec};
 use crate::mode::format_idle_duration;
 use crate::palette::PaletteState;
-use crate::palette::fuzzy::FuzzyKey;
 use crate::scripts::browser::{self, ScriptBrowserState};
 use crate::state::{
-    ApprovalBadge, ConfirmState, Conn, Focus, Overlay, OverlayKind, PaneSearch, RunChoice,
-    RunChoiceState, RunState, State,
+    ApprovalBadge, ConfirmState, Conn, Focus, Overlay, OverlayKind, RunChoice, RunChoiceState,
+    RunState, State,
 };
 use crate::vim::registers::{Register, RegisterKind};
 use crate::vim::{self, ClipboardPolicy, VimMode, VimOutcome};
@@ -140,7 +140,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         }
         Message::Set(args) => handle_set(state, &args),
         Message::PaneSearchOpen | Message::PaneSearchNext | Message::PaneSearchPrev => {
-            handle_pane_search_msg(state, &msg)
+            search::handle_pane_search_msg(state, &msg)
         }
         Message::RunChoicePrev
         | Message::RunChoiceNext
@@ -750,43 +750,41 @@ fn apply_resolution(
     true
 }
 
-#[allow(clippy::too_many_lines)]
+fn handle_overlay_key(state: &mut State, key: Key, now: Instant) -> Option<Vec<Effect>> {
+    let effects = match state.overlay_kind() {
+        OverlayKind::ScriptBrowser => {
+            browser::handle_key(state, key);
+            Vec::new()
+        }
+        OverlayKind::Palette => crate::palette::handle::handle_palette_key(state, key, now),
+        OverlayKind::SubstituteConfirm => {
+            ex::handle_substitute_confirm_key(state, key);
+            Vec::new()
+        }
+        OverlayKind::Trust => crate::scripts::trust::handle_trust_key(state, key),
+        OverlayKind::VarForm => crate::scripts::varform::handle_key(state, key, now),
+        OverlayKind::History => {
+            crate::history::handle_key(state, key);
+            Vec::new()
+        }
+        OverlayKind::Approve => crate::scripts::approve::handle_key(state, key),
+        OverlayKind::Info => {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter)
+                || key == Key::plain(KeyCode::Char('q'))
+            {
+                state.overlay = Overlay::None;
+            }
+            Vec::new()
+        }
+        OverlayKind::None | OverlayKind::Confirm | OverlayKind::RunChoice => return None,
+    };
+    Some(effects)
+}
+
 fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
     let mut effects = flush_expired_pending(state, now);
-    if matches!(state.overlay, Overlay::ScriptBrowser(_)) {
-        handle_script_browser_key(state, key);
-        return effects;
-    }
-    if matches!(state.overlay, Overlay::Palette(_)) {
-        effects.extend(crate::palette::handle::handle_palette_key(state, key, now));
-        return effects;
-    }
-    if matches!(state.overlay, Overlay::SubstituteConfirm(_)) {
-        ex::handle_substitute_confirm_key(state, key);
-        return effects;
-    }
-    if matches!(state.overlay, Overlay::Trust(_)) {
-        effects.extend(crate::scripts::trust::handle_trust_key(state, key));
-        return effects;
-    }
-    if matches!(state.overlay, Overlay::VarForm(_)) {
-        effects.extend(crate::scripts::varform::handle_key(state, key, now));
-        return effects;
-    }
-    if matches!(state.overlay, Overlay::History(_)) {
-        crate::history::handle_key(state, key);
-        return effects;
-    }
-    if matches!(state.overlay, Overlay::Approve(_)) {
-        effects.extend(crate::scripts::approve::handle_key(state, key));
-        return effects;
-    }
-    if matches!(state.overlay, Overlay::Info { .. }) {
-        if matches!(key.code, KeyCode::Esc | KeyCode::Enter)
-            || key == Key::plain(KeyCode::Char('q'))
-        {
-            state.overlay = Overlay::None;
-        }
+    if let Some(overlay_effects) = handle_overlay_key(state, key, now) {
+        effects.extend(overlay_effects);
         return effects;
     }
     if !state.pending_keys.is_empty() {
@@ -805,7 +803,7 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
         if vim::is_global_chord(key) {
             state.pane_search = None;
         } else {
-            handle_pane_search_input(state, key);
+            search::handle_pane_search_input(state, key);
             return effects;
         }
     }
@@ -860,51 +858,6 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
     effects
 }
 
-fn handle_script_browser_key(state: &mut State, key: Key) {
-    let Overlay::ScriptBrowser(ref mut browser) = state.overlay else {
-        return;
-    };
-    match browser.list.handle_key(key, false) {
-        FuzzyKey::Close => state.overlay = Overlay::None,
-        FuzzyKey::QueryChanged => browser.refresh(&state.scripts.libraries),
-        FuzzyKey::Submit => handle_script_browser_enter(state),
-        FuzzyKey::Moved | FuzzyKey::Ignored => {}
-    }
-}
-
-fn handle_script_browser_enter(state: &mut State) {
-    let entry = match &state.overlay {
-        Overlay::ScriptBrowser(browser) => {
-            let all = browser::entries(state);
-            browser.selected_entry(&all).map(|e| {
-                (
-                    e.script.id.clone(),
-                    e.script.path.clone(),
-                    e.script.file.clone(),
-                )
-            })
-        }
-        _ => None,
-    };
-    let Some((id, path, file)) = entry else {
-        return;
-    };
-    match file {
-        Ok(parsed) => {
-            let text = browser::script_text(&parsed);
-            let approved_fps = browser::matching_approved_fps(&text, state);
-            let origin = TabOrigin::Script {
-                id: id.clone(),
-                path,
-                approved_fps,
-            };
-            let _ = state.open_tab(id, text, origin);
-            state.overlay = Overlay::None;
-        }
-        Err(error) => state.status.set_error(format!("{id}: {error}")),
-    }
-}
-
 fn dispatch_command(state: &mut State, cmd: CommandId, args: &Args, now: Instant) -> Vec<Effect> {
     match command::to_message(cmd, args) {
         Ok(msg) => update(state, msg, now),
@@ -913,29 +866,6 @@ fn dispatch_command(state: &mut State, cmd: CommandId, args: &Args, now: Instant
             Vec::new()
         }
     }
-}
-
-fn handle_pane_search_msg(state: &mut State, msg: &Message) -> Vec<Effect> {
-    match msg {
-        Message::PaneSearchOpen
-            if matches!(
-                state.focus,
-                Focus::Connections | Focus::Schema | Focus::Grid
-            ) =>
-        {
-            state.pane_search = Some(PaneSearch {
-                focus: state.focus,
-                pattern: String::new(),
-                input_active: true,
-                matches: Vec::new(),
-                current: 0,
-            });
-        }
-        Message::PaneSearchNext => step_pane_search(state, true),
-        Message::PaneSearchPrev => step_pane_search(state, false),
-        _ => {}
-    }
-    Vec::new()
 }
 
 fn handle_run_choice_msg(state: &mut State, msg: &Message, now: Instant) -> Vec<Effect> {
@@ -957,110 +887,6 @@ fn handle_run_choice_msg(state: &mut State, msg: &Message, now: Instant) -> Vec<
         }
     }
     Vec::new()
-}
-
-fn handle_pane_search_input(state: &mut State, key: Key) {
-    if key.mods.ctrl {
-        return;
-    }
-    match key.code {
-        KeyCode::Esc => {
-            state.pane_search = None;
-        }
-        KeyCode::Enter => {
-            if let Some(ps) = &mut state.pane_search {
-                ps.input_active = false;
-            }
-        }
-        KeyCode::Backspace => {
-            if let Some(ps) = &mut state.pane_search {
-                ps.pattern.pop();
-            }
-            refresh_pane_search(state);
-        }
-        KeyCode::Char(ch) if !ch.is_control() => {
-            if let Some(ps) = &mut state.pane_search {
-                ps.pattern.push(ch);
-            }
-            refresh_pane_search(state);
-        }
-        _ => {}
-    }
-}
-
-fn refresh_pane_search(state: &mut State) {
-    let Some((focus, pattern)) = state
-        .pane_search
-        .as_ref()
-        .map(|ps| (ps.focus, ps.pattern.to_lowercase()))
-    else {
-        return;
-    };
-    let matches = if pattern.is_empty() {
-        Vec::new()
-    } else {
-        match focus {
-            Focus::Connections => state
-                .connections
-                .profiles
-                .iter()
-                .enumerate()
-                .filter_map(|(i, p)| p.name.to_lowercase().contains(&pattern).then_some(i))
-                .collect(),
-            Focus::Schema => state
-                .schema
-                .rows()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, r)| r.label.to_lowercase().contains(&pattern).then_some(i))
-                .collect(),
-            Focus::Grid => state.grid.matching_rows(&pattern),
-            Focus::Editor => Vec::new(),
-        }
-    };
-    let first = matches.first().copied();
-    if let Some(ps) = &mut state.pane_search {
-        ps.matches = matches;
-        ps.current = 0;
-    }
-    if let Some(row) = first {
-        jump_pane_row(state, focus, row);
-    }
-}
-
-fn step_pane_search(state: &mut State, forward: bool) {
-    let target = state.pane_search.as_mut().and_then(|ps| {
-        if ps.focus != state.focus || ps.matches.is_empty() {
-            return None;
-        }
-        ps.current = if forward {
-            (ps.current + 1) % ps.matches.len()
-        } else {
-            ps.current.checked_sub(1).unwrap_or(ps.matches.len() - 1)
-        };
-        Some((ps.focus, ps.matches[ps.current]))
-    });
-    if let Some((focus, row)) = target {
-        jump_pane_row(state, focus, row);
-    }
-}
-
-fn jump_pane_row(state: &mut State, focus: Focus, row: usize) {
-    match focus {
-        Focus::Connections => {
-            if !state.connections.profiles.is_empty() {
-                state.connections.selected = row.min(state.connections.profiles.len() - 1);
-            }
-        }
-        Focus::Schema => {
-            let len = state.schema.rows().len();
-            if len > 0 {
-                state.schema.selected = row.min(len - 1);
-            }
-        }
-        Focus::Grid => state.grid.jump_to_row(row),
-        Focus::Editor => {}
-    }
 }
 
 fn handle_conn_lifecycle(state: &mut State, msg: Message) -> Vec<Effect> {

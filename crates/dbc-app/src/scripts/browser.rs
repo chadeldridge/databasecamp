@@ -10,8 +10,10 @@ use datapack::script::{
 };
 use serde::Serialize;
 
-use crate::palette::fuzzy::FuzzyList;
-use crate::state::{Conn, State};
+use crate::editor::TabOrigin;
+use crate::input::Key;
+use crate::palette::fuzzy::{FuzzyKey, FuzzyList};
+use crate::state::{Conn, Overlay, State};
 
 /// Headless state for the saved-scripts browser overlay.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -200,4 +202,49 @@ pub fn approval_count(entry: ScriptEntry<'_>, conn: &Conn) -> usize {
                         .is_some_and(|env| a.environments.contains(env)))
         })
         .count()
+}
+
+pub(crate) fn handle_key(state: &mut State, key: Key) {
+    let Overlay::ScriptBrowser(ref mut browser) = state.overlay else {
+        return;
+    };
+    match browser.list.handle_key(key, false) {
+        FuzzyKey::Close => state.overlay = Overlay::None,
+        FuzzyKey::QueryChanged => browser.refresh(&state.scripts.libraries),
+        FuzzyKey::Submit => handle_enter(state),
+        FuzzyKey::Moved | FuzzyKey::Ignored => {}
+    }
+}
+
+fn handle_enter(state: &mut State) {
+    let entry = match &state.overlay {
+        Overlay::ScriptBrowser(browser) => {
+            let all = entries(state);
+            browser.selected_entry(&all).map(|e| {
+                (
+                    e.script.id.clone(),
+                    e.script.path.clone(),
+                    e.script.file.clone(),
+                )
+            })
+        }
+        _ => None,
+    };
+    let Some((id, path, file)) = entry else {
+        return;
+    };
+    match file {
+        Ok(parsed) => {
+            let text = script_text(&parsed);
+            let approved_fps = matching_approved_fps(&text, state);
+            let origin = TabOrigin::Script {
+                id: id.clone(),
+                path,
+                approved_fps,
+            };
+            let _ = state.open_tab(id, text, origin);
+            state.overlay = Overlay::None;
+        }
+        Err(error) => state.status.set_error(format!("{id}: {error}")),
+    }
 }
