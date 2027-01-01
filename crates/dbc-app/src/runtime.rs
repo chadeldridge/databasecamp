@@ -7,7 +7,6 @@ pub use clipboard::{Clipboard, ClipboardError, MemoryClipboard, SystemClipboard}
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -17,10 +16,12 @@ use datapack::guard::App;
 use datapack::history::{
     HistoryEntry, HistoryOutcome, HistoryStore, HistoryVar, format_utc, history_vars,
 };
+use datapack::script::atomic::write_atomic;
+use datapack::script::library::script_id;
 use datapack::script::{
-    Approval, Fingerprint, LoadedLibrary, TrustStore, add_approval, all_effective_approvals,
-    library_refs, load_library, load_script, personal_library_dir, prepare, read_approvals_src,
-    revoke_approvals, save_script,
+    Approval, Fingerprint, LibraryKind, LibraryRef, LoadedLibrary, PreparedScript, TrustStore,
+    add_approval, all_effective_approvals, library_refs, load_library, load_script,
+    personal_library_dir, prepare, read_approvals_src, revoke_approvals, save_script,
 };
 use datapack::session::{RunOutcome, Session, SessionContext, SessionError};
 use secrecy::SecretString;
@@ -39,7 +40,6 @@ const APPROVALS_CHANGED_MSG: &str =
     "approvals.toml changed while you were reviewing it; review again";
 const MAX_PATH_COMPLETIONS: usize = 200;
 const HISTORY_RECENT_LIMIT: usize = 1000;
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Executes [`Effect`]s asynchronously on a Tokio runtime and reports results as [`Message`]s.
 ///
@@ -256,38 +256,74 @@ impl Runtime {
         }
     }
 
-    async fn run_adhoc(&self, text: &str, opts: ExecOpts, tx: &mpsc::UnboundedSender<Message>) {
+    async fn run_in_session(
+        &self,
+        req: ExecRequest<'_>,
+        opts: ExecOpts,
+        tx: &mpsc::UnboundedSender<Message>,
+    ) -> (Result<RunOutcome, String>, Option<HistoryEntry>) {
         let mut guard = self.session.lock().await;
         let Some(active) = guard.as_mut() else {
-            drop(guard);
-            let _ = tx.send(Message::RunFailed(NOT_CONNECTED.to_owned()));
-            return;
+            return (Err(NOT_CONNECTED.to_owned()), None);
         };
-
         let (before, started) = (active.mode(), Instant::now());
-        let res = active.run_adhoc(text, opts, started).await;
+        let res = match req {
+            ExecRequest::Adhoc { text } => active.run_adhoc(text, opts, started).await,
+            ExecRequest::Script {
+                prepared,
+                inputs,
+                approvals,
+                ..
+            } => {
+                active
+                    .run_script(prepared, inputs, approvals, opts, started)
+                    .await
+            }
+        };
         let after = active.mode();
         let entry = active.profile().history.then(|| {
+            let (sql, script) = match req {
+                ExecRequest::Adhoc { text } => (text.to_owned(), None),
+                ExecRequest::Script {
+                    script_id,
+                    prepared,
+                    inputs,
+                    ..
+                } => (
+                    prepared.sql().to_owned(),
+                    Some((
+                        script_id.to_owned(),
+                        prepared.fingerprint().to_string(),
+                        history_vars(&prepared.script().file.vars, inputs),
+                    )),
+                ),
+            };
             build_history_entry(
                 &active.profile().name,
                 after,
-                text.to_owned(),
-                None,
+                sql,
+                script,
                 &res,
                 started.elapsed(),
             )
         });
         drop(guard);
-
         if after != before {
             let _ = tx.send(Message::ModeChanged {
                 mode: after,
                 reason: ModeChangeReason::IdleRevert,
             });
         }
+        (res.map_err(|e| e.to_string()), entry)
+    }
+
+    async fn run_adhoc(&self, text: &str, opts: ExecOpts, tx: &mpsc::UnboundedSender<Message>) {
+        let (res, entry) = self
+            .run_in_session(ExecRequest::Adhoc { text }, opts, tx)
+            .await;
         let msg = match res {
             Ok(outcome) => Message::RunFinished(outcome),
-            Err(err) => Message::RunFailed(err.to_string()),
+            Err(error) => Message::RunFailed(error),
         };
         self.finish_with_history(tx, msg, entry).await;
     }
@@ -343,7 +379,7 @@ impl Runtime {
             return (Err(NOT_CONNECTED.to_owned()), None);
         };
         let (sp, tp) = (self.settings_path.clone(), self.trust_path.clone());
-        let prep = tokio::task::spawn_blocking(move || {
+        let prep = spawn_io("script load", move || {
             let src =
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let (libs, _) = load_all_libraries(sp.as_deref(), tp.as_deref());
@@ -351,46 +387,22 @@ impl Runtime {
             let prepared = prepare(loaded, dialect.as_ref()).map_err(|e| e.to_string())?;
             Ok::<_, String>((prepared, all_effective_approvals(&libs)))
         })
-        .await
-        .map_err(|e| format!("script load task failed: {e}"))
-        .and_then(|inner| inner);
+        .await;
         let (prepared, approvals) = match prep {
             Ok(pair) => pair,
             Err(err) => return (Err(err), None),
         };
-        let mut guard = self.session.lock().await;
-        let Some(active) = guard.as_mut() else {
-            return (Err(NOT_CONNECTED.to_owned()), None);
-        };
-        let (before, started) = (active.mode(), Instant::now());
-        let res = active
-            .run_script(&prepared, inputs, &approvals, opts, started)
-            .await;
-        let after = active.mode();
-        let entry = active.profile().history.then(|| {
-            let vars = history_vars(&prepared.script().file.vars, inputs);
-            let meta = (
-                script_id.to_owned(),
-                prepared.fingerprint().to_string(),
-                vars,
-            );
-            build_history_entry(
-                &active.profile().name,
-                after,
-                prepared.sql().to_owned(),
-                Some(meta),
-                &res,
-                started.elapsed(),
-            )
-        });
-        drop(guard);
-        if after != before {
-            let _ = tx.send(Message::ModeChanged {
-                mode: after,
-                reason: ModeChangeReason::IdleRevert,
-            });
-        }
-        (res.map_err(|e| e.to_string()), entry)
+        self.run_in_session(
+            ExecRequest::Script {
+                script_id,
+                prepared: &prepared,
+                inputs,
+                approvals: &approvals,
+            },
+            opts,
+            tx,
+        )
+        .await
     }
 
     async fn finish_with_history(
@@ -400,14 +412,13 @@ impl Runtime {
         entry: Option<HistoryEntry>,
     ) {
         let write_err = match (self.history_path.clone(), entry) {
-            (Some(path), Some(e)) => {
-                match tokio::task::spawn_blocking(move || HistoryStore::open(path).append(&e)).await
-                {
-                    Ok(Ok(())) => None,
-                    Ok(Err(err)) => Some(format!("history write failed: {err}")),
-                    Err(err) => Some(format!("history write task failed: {err}")),
-                }
-            }
+            (Some(path), Some(e)) => spawn_io("history write", move || {
+                HistoryStore::open(path)
+                    .append(&e)
+                    .map_err(|err| format!("history write failed: {err}"))
+            })
+            .await
+            .err(),
             _ => None,
         };
         let _ = tx.send(msg);
@@ -421,12 +432,12 @@ impl Runtime {
             let _ = tx.send(Message::HistoryLoaded(Vec::new()));
             return;
         };
-        let res = tokio::task::spawn_blocking(move || {
-            HistoryStore::open(path).recent(HISTORY_RECENT_LIMIT)
+        let res = spawn_io("history load", move || {
+            HistoryStore::open(path)
+                .recent(HISTORY_RECENT_LIMIT)
+                .map_err(|e| format!("failed to read history: {e}"))
         })
-        .await
-        .map_err(|e| format!("history load task failed: {e}"))
-        .and_then(|r| r.map_err(|e| format!("failed to read history: {e}")));
+        .await;
         let entries = res.unwrap_or_else(|err| {
             let _ = tx.send(Message::SetStatus(err));
             Vec::new()
@@ -506,17 +517,14 @@ impl Runtime {
 
     async fn open_file(&self, path: std::path::PathBuf, tx: &mpsc::UnboundedSender<Message>) {
         let read_path = path.clone();
-        let res = tokio::task::spawn_blocking(move || std::fs::read_to_string(&read_path)).await;
-        let msg = match res {
-            Ok(Ok(text)) => Message::FileOpened { path, text },
-            Ok(Err(err)) => Message::FileError {
-                error: format!("{}: {err}", path.display()),
-                path,
-            },
-            Err(err) => Message::FileError {
-                error: format!("{}: {err}", path.display()),
-                path,
-            },
+        let msg = match spawn_io("file read", move || {
+            let display = read_path.display().to_string();
+            std::fs::read_to_string(&read_path).map_err(|err| format!("{display}: {err}"))
+        })
+        .await
+        {
+            Ok(text) => Message::FileOpened { path, text },
+            Err(error) => Message::FileError { path, error },
         };
         let _ = tx.send(msg);
     }
@@ -529,7 +537,7 @@ impl Runtime {
         tx: &mpsc::UnboundedSender<Message>,
     ) {
         let write_path = path.clone();
-        let res = tokio::task::spawn_blocking(move || {
+        let msg = match spawn_io("export write", move || {
             use std::io::Write as _;
 
             let mut opts = std::fs::OpenOptions::new();
@@ -542,27 +550,21 @@ impl Runtime {
                 use std::os::unix::fs::OpenOptionsExt as _;
                 opts.mode(0o600);
             }
-            let mut file = opts.open(&write_path)?;
-            file.write_all(contents.as_bytes())?;
-            Ok::<usize, std::io::Error>(crate::export::count_csv_rows(&contents))
-        })
-        .await;
-        let msg = match res {
-            Ok(Ok(rows)) => Message::ExportDone { path, rows },
-            Ok(Err(err)) if !overwrite && err.kind() == std::io::ErrorKind::AlreadyExists => {
-                Message::ExportFailed {
-                    path,
-                    error: "file exists; use :export! to overwrite".to_owned(),
+            let mut file = match opts.open(&write_path) {
+                Err(err) if !overwrite && err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err("file exists; use :export! to overwrite".to_owned());
                 }
-            }
-            Ok(Err(err)) => Message::ExportFailed {
-                error: format!("{}: {err}", path.display()),
-                path,
-            },
-            Err(err) => Message::ExportFailed {
-                error: format!("{}: {err}", path.display()),
-                path,
-            },
+                Err(err) => return Err(format!("{}: {err}", write_path.display())),
+                Ok(f) => f,
+            };
+            file.write_all(contents.as_bytes())
+                .map_err(|err| format!("{}: {err}", write_path.display()))?;
+            Ok::<_, String>(crate::export::count_csv_rows(&contents))
+        })
+        .await
+        {
+            Ok(rows) => Message::ExportDone { path, rows },
+            Err(error) => Message::ExportFailed { path, error },
         };
         let _ = tx.send(msg);
     }
@@ -571,12 +573,12 @@ impl Runtime {
         let Some(path) = self.settings_path.clone() else {
             return;
         };
-        let res =
-            tokio::task::spawn_blocking(move || write_settings_atomic(&path, &settings)).await;
-        match res {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => tracing::warn!(error = %err, "failed to save settings.toml"),
-            Err(err) => tracing::warn!(error = %err, "settings save task failed"),
+        if let Err(err) = spawn_io("settings save", move || {
+            write_atomic(&path, render_settings(&settings).as_bytes(), Some(0o600))
+        })
+        .await
+        {
+            tracing::warn!(error = %err, "failed to save settings.toml");
         }
     }
 
@@ -589,22 +591,15 @@ impl Runtime {
         tx: &mpsc::UnboundedSender<Message>,
     ) {
         let settings_path = self.settings_path.clone();
-        let res = tokio::task::spawn_blocking(move || {
-            let label = library_label_for_dir(&lib_dir, settings_path.as_deref());
-            save_script(&lib_dir, &rel, &text)?;
-            Ok::<String, datapack::script::ScriptError>(script_id_for(&label, &rel))
+        let msg = match spawn_io("save", move || {
+            let lib = library_ref_for_dir(&lib_dir, settings_path.as_deref());
+            let _ = save_script(&lib_dir, &rel, &text)?;
+            Ok::<_, datapack::script::ScriptError>(script_id(&lib, &lib.dir.join(&rel)))
         })
-        .await;
-        let msg = match res {
-            Ok(Ok(id)) => Message::ScriptSaved { tab, id },
-            Ok(Err(err)) => Message::ScriptSaveFailed {
-                tab,
-                error: err.to_string(),
-            },
-            Err(err) => Message::ScriptSaveFailed {
-                tab,
-                error: format!("save task failed: {err}"),
-            },
+        .await
+        {
+            Ok(id) => Message::ScriptSaved { tab, id },
+            Err(error) => Message::ScriptSaveFailed { tab, error },
         };
         let _ = tx.send(msg);
     }
@@ -641,7 +636,7 @@ impl Runtime {
     ) {
         let trust_path = self.trust_path.clone();
         let display = lib_dir.display().to_string();
-        let res = tokio::task::spawn_blocking(move || {
+        match spawn_io("trust", move || {
             let cur = read_approvals_src(&lib_dir)
                 .map_err(|e| format!("failed to read approvals.toml: {e}"))?;
             if cur.as_deref() != Some(src.as_str()) {
@@ -651,17 +646,14 @@ impl Runtime {
                 .trust(&lib_dir, &src)
                 .map_err(|e| format!("failed to trust library: {e}"))
         })
-        .await;
-        match res {
-            Ok(Ok(())) => {
+        .await
+        {
+            Ok(()) => {
                 let _ = tx.send(Message::SetStatus(format!("trusted {display}")));
                 self.load_libraries(tx).await;
             }
-            Ok(Err(err)) => {
-                let _ = tx.send(Message::TrustFailed(err));
-            }
             Err(err) => {
-                let _ = tx.send(Message::TrustFailed(format!("trust task failed: {err}")));
+                let _ = tx.send(Message::TrustFailed(err));
             }
         }
     }
@@ -669,7 +661,7 @@ impl Runtime {
     async fn untrust_library(&self, lib_dir: PathBuf, tx: &mpsc::UnboundedSender<Message>) {
         let trust_path = self.trust_path.clone();
         let display = lib_dir.display().to_string();
-        let res = tokio::task::spawn_blocking(move || {
+        match spawn_io("untrust", move || {
             let mut store = open_trust_store(trust_path.as_deref())?;
             let mut removed = store
                 .untrust_path(&lib_dir)
@@ -682,24 +674,21 @@ impl Runtime {
                     .untrust_path(&canon)
                     .map_err(|e| format!("failed to untrust library: {e}"))?;
             }
-            Ok(removed)
+            Ok::<_, String>(removed)
         })
-        .await;
-        match res {
-            Ok(Ok(true)) => {
+        .await
+        {
+            Ok(true) => {
                 let _ = tx.send(Message::SetStatus(format!("removed trust for {display}")));
                 self.load_libraries(tx).await;
             }
-            Ok(Ok(false)) => {
+            Ok(false) => {
                 let _ = tx.send(Message::SetStatus(format!(
                     "library is not trusted: {display}"
                 )));
             }
-            Ok(Err(err)) => {
-                let _ = tx.send(Message::TrustFailed(err));
-            }
             Err(err) => {
-                let _ = tx.send(Message::TrustFailed(format!("untrust task failed: {err}")));
+                let _ = tx.send(Message::TrustFailed(err));
             }
         }
     }
@@ -707,9 +696,9 @@ impl Runtime {
     async fn handle_approval(&self, effect: Effect, tx: &mpsc::UnboundedSender<Message>) {
         use Effect::{PrepareApproval, RevokeApproval, WriteApproval};
         let d = self.dialect();
-        let res = tokio::task::spawn_blocking(move || match effect {
+        let msg = spawn_io("approval", move || match effect {
             PrepareApproval {
-                tab,
+                tab: _,
                 script_id,
                 path,
                 lib_dir,
@@ -717,13 +706,13 @@ impl Runtime {
                 environment,
                 mode,
             } => {
-                let d = d.ok_or_else(|| (Some(tab), NOT_CONNECTED.into()))?;
+                let d = d.ok_or_else(|| NOT_CONNECTED.to_owned())?;
                 let src = std::fs::read_to_string(&path)
-                    .map_err(|e| (Some(tab), format!("{}: {e}", path.display())))?;
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
                 let p = load_script(&src, d.as_ref())
                     .and_then(|l| prepare(l, d.as_ref()))
-                    .map_err(|e| (Some(tab), e.to_string()))?;
-                Ok(Message::ApprovalPrepared(ApproveState {
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>(Message::ApprovalPrepared(ApproveState {
                     script_id,
                     lib_dir,
                     sql: p.sql().into(),
@@ -742,7 +731,7 @@ impl Runtime {
             WriteApproval { lib_dir, approval } => {
                 let approved_at = format_utc(SystemTime::now())
                     .parse()
-                    .map_err(|e| (None, format!("invalid UTC timestamp: {e}")))?;
+                    .map_err(|e| format!("invalid UTC timestamp: {e}"))?;
                 let stamped = Approval {
                     script: approval.script,
                     fingerprint: approval.fingerprint,
@@ -754,7 +743,7 @@ impl Runtime {
                     note: approval.note,
                     signature: None,
                 };
-                add_approval(&lib_dir, stamped).map_err(|e| (None, e.to_string()))?;
+                add_approval(&lib_dir, stamped).map_err(|e| e.to_string())?;
                 Ok(Message::ApprovalWritten {
                     shared: is_shared(&lib_dir),
                     lib_dir,
@@ -765,20 +754,40 @@ impl Runtime {
                 fingerprint,
             } => {
                 let removed = revoke_approvals(&lib_dir, &fingerprint)
-                    .map_err(|e| (None, e.to_string()))?
+                    .map_err(|e| e.to_string())?
                     .0;
                 Ok(Message::ApprovalRevoked { removed })
             }
             _ => unreachable!(),
         })
-        .await;
-        let msg = match res {
-            Ok(Ok(m)) => m,
-            Ok(Err((Some(tab), error))) => Message::ScriptSaveFailed { tab, error },
-            Ok(Err((None, e))) => Message::ApprovalFailed(e),
-            Err(e) => Message::ApprovalFailed(format!("approval task failed: {e}")),
-        };
+        .await
+        .unwrap_or_else(Message::ApprovalFailed);
         let _ = tx.send(msg);
+    }
+}
+
+enum ExecRequest<'a> {
+    Adhoc {
+        text: &'a str,
+    },
+    Script {
+        script_id: &'a str,
+        prepared: &'a PreparedScript,
+        inputs: &'a BTreeMap<String, SecretString>,
+        approvals: &'a [Approval],
+    },
+}
+
+async fn spawn_io<T, E, F>(task: &'static str, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    E: fmt::Display + Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(Ok(val)) => Ok(val),
+        Ok(Err(err)) => Err(err.to_string()),
+        Err(err) => Err(format!("{task} task failed: {err}")),
     }
 }
 
@@ -880,7 +889,7 @@ fn open_trust_store(trust_path: Option<&Path>) -> Result<TrustStore, String> {
         .map_err(|e| format!("failed to open trust store: {e}"))
 }
 
-fn library_label_for_dir(lib_dir: &Path, settings_path: Option<&Path>) -> String {
+fn library_ref_for_dir(lib_dir: &Path, settings_path: Option<&Path>) -> LibraryRef {
     let personal_dir = personal_library_dir();
     let shared_dirs = load_shared_library_dirs(settings_path);
     let refs = library_refs(personal_dir.as_deref(), &shared_dirs);
@@ -892,30 +901,14 @@ fn library_label_for_dir(lib_dir: &Path, settings_path: Option<&Path>) -> String
                     .as_ref()
                     .is_some_and(|c| std::fs::canonicalize(&r.dir).ok().as_ref() == Some(c))
         })
-        .map_or_else(
-            || {
-                lib_dir.file_name().map_or_else(
-                    || "library".to_owned(),
-                    |n| n.to_string_lossy().into_owned(),
-                )
-            },
-            |r| r.label,
-        )
-}
-
-fn script_id_for(label: &str, rel: &Path) -> String {
-    let stem = rel.with_extension("");
-    let parts: Vec<String> = stem
-        .components()
-        .filter_map(|c| {
-            if let std::path::Component::Normal(s) = c {
-                Some(s.to_string_lossy().into_owned())
-            } else {
-                None
-            }
+        .unwrap_or_else(|| LibraryRef {
+            label: lib_dir.file_name().map_or_else(
+                || "library".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            dir: lib_dir.to_owned(),
+            kind: LibraryKind::Shared,
         })
-        .collect();
-    format!("{label}/{}", parts.join("/"))
 }
 
 fn load_all_libraries(
@@ -972,42 +965,6 @@ fn load_shared_library_dirs(settings_path: Option<&Path>) -> Vec<PathBuf> {
             Vec::new()
         }
     }
-}
-
-fn write_settings_atomic(path: &std::path::Path, settings: &Settings) -> std::io::Result<()> {
-    use std::io::Write as _;
-
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let contents = render_settings(settings);
-    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let name = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or("settings.toml");
-    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = opts.open(&tmp)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)
-    })();
-    if write_res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    write_res
 }
 
 async fn complete_path(prefix: String, tx: &mpsc::UnboundedSender<Message>) {
