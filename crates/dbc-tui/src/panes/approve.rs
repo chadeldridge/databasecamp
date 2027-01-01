@@ -10,16 +10,13 @@ use ratatui::{Frame, style::Modifier};
 
 const HINT: &str = "Tab/Up/Down = move   v/e/m/a = modes   y + Enter = confirm   Esc = cancel";
 
-fn modal_dim(dim: u16, min: u32) -> u16 {
-    u16::try_from(((u32::from(dim) * 92) / 100).max(min))
-        .unwrap_or(dim)
-        .min(dim)
-}
-
 /// Renders the script approval review overlay into `frame`.
 pub fn render(ap: &ApproveState, frame: &mut Frame) {
     let area = frame.area();
-    let (mw, mh) = (modal_dim(area.width, 60), modal_dim(area.height, 20));
+    let (mw, mh) = (
+        panes::scaled_dim(area.width, 92, 60),
+        panes::scaled_dim(area.height, 92, 20),
+    );
     let Some(r) = panes::modal_inner_buf(
         &format!(" Approve Script: {} ", ap.script_id),
         mw,
@@ -56,14 +53,10 @@ pub fn render(ap: &ApproveState, frame: &mut Frame) {
         ls.push(Line::styled("  (none)", sub));
     }
     for (n, d) in &ap.vars {
-        let ty = format!("{:?}", d.ty).to_ascii_lowercase();
-        let nu = if d.nullable { ", nullable" } else { "" };
-        let se = if d.secret { ", secret" } else { "" };
-        let df = d
-            .default
-            .as_deref()
-            .map_or(String::new(), |v| format!(", default = {v:?}"));
-        ls.push(Line::styled(format!("  {n}: {ty}{nu}{se}{df}"), sub));
+        ls.push(Line::styled(
+            format!("  {n}: {}", panes::format_var_meta(d, true)),
+            sub,
+        ));
     }
     Paragraph::new(ls).style(theme::OVERLAY).render(body, buf);
     let ms = AccessMode::ALL
@@ -113,6 +106,5 @@ pub fn render(ap: &ApproveState, frame: &mut Frame) {
         .style(peach)
         .wrap(Wrap { trim: true })
         .render(notice, buf);
-    let ov = theme::OVERLAY.fg(theme::color(mocha::OVERLAY0));
-    Paragraph::new(Line::styled(HINT, ov)).render(hint, buf);
+    panes::render_hint(HINT, mocha::OVERLAY0, hint, buf);
 }

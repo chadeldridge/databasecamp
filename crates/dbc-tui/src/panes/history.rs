@@ -2,14 +2,13 @@
 
 use datapack::history::{HistoryEntry, HistoryOutcome};
 use dbc_app::theme::mocha;
-use dbc_app::{HistoryOverlayState, mode_badge};
+use dbc_app::{ApprovalBadge, HistoryOverlayState, mode_badge};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
-use unicode_width::UnicodeWidthChar;
 
 use crate::{panes, theme};
 
@@ -26,14 +25,20 @@ fn render_inner(h: &HistoryOverlayState, area: Rect, buf: &mut Buffer) -> Option
     if area.is_empty() {
         return None;
     }
-    let w = u16::try_from(((u32::from(area.width) * 92) / 100).max(60))
-        .unwrap_or(area.width)
-        .min(area.width);
+    let w = panes::scaled_dim(area.width, 92, 60);
     let rows = u16::try_from(h.matches.len().clamp(1, MAX_ITEMS)).unwrap_or(1);
     let height = 3_u16.saturating_add(rows).min(area.height);
     let inner = panes::modal_inner_buf(" History ", w, height, area, buf)?;
     let (mut y, bottom) = (inner.y, inner.bottom());
-    let cursor = render_query(&h.query, Rect::new(inner.x, y, inner.width, 1), buf);
+    let cursor = panes::render_text_input(
+        "/ ",
+        &h.query,
+        None,
+        theme::OVERLAY,
+        theme::OVERLAY,
+        Rect::new(inner.x, y, inner.width, 1),
+        buf,
+    );
     y += 1;
     if y >= bottom {
         return cursor;
@@ -50,7 +55,7 @@ fn render_inner(h: &HistoryOverlayState, area: Rect, buf: &mut Buffer) -> Option
         return cursor;
     }
     let vis = usize::from(bottom - y).min(MAX_ITEMS);
-    let off = h.selected.saturating_add(1).saturating_sub(vis);
+    let off = panes::scroll_offset(h.selected, vis);
     for (idx, &entry_idx) in h.matches.iter().enumerate().skip(off).take(vis) {
         if let Some(entry) = h.entries.get(entry_idx) {
             render_row(
@@ -63,28 +68,6 @@ fn render_inner(h: &HistoryOverlayState, area: Rect, buf: &mut Buffer) -> Option
         }
     }
     cursor
-}
-
-fn render_query(query: &str, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
-    let avail = usize::from(area.width).saturating_sub(2);
-    let cur: usize = query.chars().map(|c| c.width().unwrap_or(0)).sum();
-    let scroll = cur.saturating_add(1).saturating_sub(avail);
-    let mut disp = 0_usize;
-    let vis: String = query
-        .chars()
-        .filter(|c| {
-            disp += c.width().unwrap_or(0);
-            disp > scroll
-        })
-        .collect();
-    let line = Line::from(vec![
-        Span::styled("/ ", theme::OVERLAY.patch(theme::SUBTEXT)),
-        Span::styled(vis, theme::OVERLAY),
-    ]);
-    Paragraph::new(line).style(theme::OVERLAY).render(area, buf);
-    let col = 2 + (cur - scroll).min(avail.saturating_sub(1));
-    let x = area.x + u16::try_from(col).unwrap_or(0);
-    (x < area.right()).then_some((x, area.y))
 }
 
 fn render_row(e: &HistoryEntry, selected: bool, area: Rect, buf: &mut Buffer) {
@@ -104,15 +87,15 @@ fn render_row(e: &HistoryEntry, selected: bool, area: Rect, buf: &mut Buffer) {
         Span::styled(badge.label, theme::mode_badge_style(badge.tone)),
     ];
     if e.approved_by.is_some() {
-        let (tag, col) = match e.verified {
-            Some(true) => ("APPROVED", mocha::SAPPHIRE),
-            _ => ("APPROVED · UNVERIFIED", mocha::PEACH),
+        let approval = if e.verified == Some(true) {
+            ApprovalBadge::Approved
+        } else {
+            ApprovalBadge::ApprovedUnverified
         };
-        let tst = Style::new()
-            .fg(theme::color(mocha::CRUST))
-            .bg(theme::color(col))
-            .add_modifier(Modifier::BOLD);
-        spans.extend([sp.clone(), Span::styled(tag, tst)]);
+        spans.extend([
+            sp.clone(),
+            Span::styled(approval.label(), theme::approval_badge_style(approval)),
+        ]);
     }
     let (out, fg) = match &e.outcome {
         HistoryOutcome::Ok { rows: 1 } => ("ok 1 row".into(), mocha::GREEN),

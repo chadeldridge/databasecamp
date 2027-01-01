@@ -1,6 +1,7 @@
 //! Interactive `:s/.../.../c` substitution confirmation overlay renderer.
 
 use dbc_app::palette::ex::SubstituteConfirmState;
+use dbc_app::theme::mocha;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -19,7 +20,6 @@ pub fn render_substitute_confirm(sub: &SubstituteConfirmState, area: Rect, buf: 
     let Some(inner) = panes::modal_inner_buf(" Replace? ", 64, 5, area, buf) else {
         return;
     };
-    let hint_style = theme::OVERLAY.fg(theme::MUTED.fg.unwrap_or_default());
     let lines = vec![
         Line::styled(
             format!(
@@ -32,9 +32,9 @@ pub fn render_substitute_confirm(sub: &SubstituteConfirmState, area: Rect, buf: 
             theme::OVERLAY,
         ),
         Line::raw(""),
-        Line::styled(
+        panes::hint_line(
             "y = replace   n = skip   a = all   l = last   q/Esc = quit",
-            hint_style,
+            mocha::SUBTEXT0,
         ),
     ];
     Paragraph::new(lines)

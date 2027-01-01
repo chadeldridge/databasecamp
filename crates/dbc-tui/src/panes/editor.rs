@@ -1,24 +1,27 @@
 //! SQL editor pane renderer (tab bar, line-number gutter, selection, wide-char cursor).
 
+use dbc_app::editor::{STALE_APPROVAL_SUFFIX, Selection};
 use dbc_app::vim::search;
-use dbc_app::{Focus, OverlayKind, ScriptCheck, State, editor::Selection, theme::mocha};
+use dbc_app::{Focus, OverlayKind, ScriptCheck, State, theme::mocha};
 use ratatui::Frame;
 use ratatui::layout::{Constraint as C, Layout, Rect};
-use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthChar;
 
 use crate::{panes, theme};
 
-const STALE_APPROVAL_SUFFIX: &str = " — approval no longer applies";
-
 pub fn render(state: &State, frame: &mut Frame, area: Rect, focused: bool) {
     let Some(inner) = panes::pane_inner(state, Focus::Editor, focused, frame, area) else {
         return;
     };
     let [tab_r, body] = Layout::vertical([C::Length(1), C::Min(0)]).areas(inner);
-    render_editor_tabs(state, frame, tab_r);
+    let tabs = state.editor.tabs.iter().map(|t| {
+        let suffix = (t.check == ScriptCheck::NoLongerApplies)
+            .then_some((STALE_APPROVAL_SUFFIX, mocha::PEACH));
+        (t.title.as_str(), suffix)
+    });
+    panes::render_tabs(tabs, state.editor.active, frame, tab_r);
     if body.is_empty() {
         return;
     }
@@ -100,26 +103,4 @@ pub fn render(state: &State, frame: &mut Frame, area: Rect, focused: bool) {
             frame.set_cursor_position((cx, cy));
         }
     }
-}
-
-fn render_editor_tabs(state: &State, frame: &mut Frame, area: Rect) {
-    let off = theme::HEADER.fg(theme::color(mocha::SUBTEXT0));
-    let on = theme::ACTIVE_ROW.add_modifier(Modifier::BOLD);
-    let mut sp = Vec::new();
-    for (i, t) in state.editor.tabs.iter().enumerate() {
-        if i > 0 {
-            sp.push(Span::styled(" ", theme::HEADER));
-        }
-        let st = if i == state.editor.active { on } else { off };
-        if t.check == ScriptCheck::NoLongerApplies {
-            sp.push(Span::styled(format!(" {}", t.title), st));
-            sp.push(Span::styled(
-                format!("{STALE_APPROVAL_SUFFIX} "),
-                st.fg(theme::color(mocha::PEACH)),
-            ));
-        } else {
-            sp.push(Span::styled(format!(" {} ", t.title), st));
-        }
-    }
-    frame.render_widget(Paragraph::new(Line::from(sp)).style(theme::HEADER), area);
 }

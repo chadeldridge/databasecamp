@@ -12,4 +12,4 @@ pub use cursor::Cursor;
 pub use edit::{Edit, EditorMsg, EditorState, Motion};
 pub use history::{GroupHint, UndoRecord};
 pub use selection::{Selection, SelectionKind};
-pub use tabs::{EditorTabs, EditorTabsMsg, Tab, TabId, TabOrigin};
+pub use tabs::{EditorTabs, EditorTabsMsg, STALE_APPROVAL_SUFFIX, Tab, TabId, TabOrigin};

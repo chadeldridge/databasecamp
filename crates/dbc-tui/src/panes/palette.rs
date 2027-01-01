@@ -31,9 +31,7 @@ fn render_inner(p: &PaletteState, area: Rect, buf: &mut Buffer) -> Option<(u16, 
     if area.is_empty() {
         return None;
     }
-    let w = u16::try_from(((u32::from(area.width) * 60) / 100).max(40))
-        .unwrap_or(area.width)
-        .min(area.width);
+    let w = panes::scaled_dim(area.width, 60, 40);
     let comp = p.completions.join("  ");
     let comp_rows = wrapped_height(&comp, w.saturating_sub(2));
     let item_rows = if p.form == PaletteForm::Fuzzy {
@@ -52,7 +50,20 @@ fn render_inner(p: &PaletteState, area: Rect, buf: &mut Buffer) -> Option<(u16, 
     let inner = panes::modal_inner_buf(title, w, h, area, buf)?;
     let (mut y, bottom) = (inner.y, inner.bottom());
 
-    let cursor_pos = render_input(p, Rect::new(inner.x, y, inner.width, 1), buf);
+    let prefix = if p.form == PaletteForm::Fuzzy {
+        "> "
+    } else {
+        ""
+    };
+    let cursor_pos = panes::render_text_input(
+        prefix,
+        &p.input,
+        Some(p.cursor),
+        theme::OVERLAY,
+        theme::OVERLAY,
+        Rect::new(inner.x, y, inner.width, 1),
+        buf,
+    );
     y += 1;
     if let Some(err) = &p.error
         && y < bottom
@@ -73,7 +84,7 @@ fn render_inner(p: &PaletteState, area: Rect, buf: &mut Buffer) -> Option<(u16, 
     }
     if p.form == PaletteForm::Fuzzy && y < bottom {
         let vis = usize::from(bottom - y).min(MAX_ITEMS);
-        let off = p.selected.saturating_add(1).saturating_sub(vis);
+        let off = panes::scroll_offset(p.selected, vis);
         for (i, item) in p.items.iter().enumerate().skip(off).take(vis) {
             render_item(
                 item,
@@ -85,40 +96,6 @@ fn render_inner(p: &PaletteState, area: Rect, buf: &mut Buffer) -> Option<(u16, 
         }
     }
     cursor_pos
-}
-
-fn render_input(p: &PaletteState, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
-    let mut spans = Vec::new();
-    let prefix_w = if p.form == PaletteForm::Fuzzy {
-        spans.push(Span::styled("> ", theme::OVERLAY.patch(theme::SUBTEXT)));
-        2_usize
-    } else {
-        0_usize
-    };
-    let avail = usize::from(area.width).saturating_sub(prefix_w);
-    let cur_disp: usize = p
-        .input
-        .chars()
-        .take(p.cursor)
-        .map(|c| c.width().unwrap_or(0))
-        .sum();
-    let scroll = cur_disp.saturating_add(1).saturating_sub(avail);
-    let mut disp = 0_usize;
-    let visible: String = p
-        .input
-        .chars()
-        .filter(|c| {
-            disp += c.width().unwrap_or(0);
-            disp > scroll
-        })
-        .collect();
-    spans.push(Span::styled(visible, theme::OVERLAY));
-    Paragraph::new(Line::from(spans))
-        .style(theme::OVERLAY)
-        .render(area, buf);
-    let x = area.x
-        + u16::try_from(prefix_w + (cur_disp - scroll).min(avail.saturating_sub(1))).unwrap_or(0);
-    (x < area.right()).then_some((x, area.y))
 }
 
 fn render_item(item: &PaletteItem, selected: bool, area: Rect, buf: &mut Buffer) {

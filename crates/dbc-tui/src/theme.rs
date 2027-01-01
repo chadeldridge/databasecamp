@@ -1,7 +1,7 @@
 //! Catppuccin Mocha theme mapping from [`dbc_app::theme`] to `ratatui` styles.
 
 use dbc_app::theme::{Rgb, Theme, mocha};
-use dbc_app::{Level, Tone};
+use dbc_app::{ApprovalBadge, Level, Tone};
 use ratatui::style::{Color, Modifier, Style};
 
 const T: Theme = Theme::MOCHA;
@@ -55,4 +55,13 @@ pub const fn mode_badge_style(t: Tone) -> Style {
         Tone::Critical => T.badge_critical,
     };
     pair(fg, bg).add_modifier(BOLD)
+}
+
+#[must_use]
+pub const fn approval_badge_style(badge: ApprovalBadge) -> Style {
+    let bg = match badge {
+        ApprovalBadge::Approved => mocha::SAPPHIRE,
+        ApprovalBadge::ApprovedUnverified => mocha::PEACH,
+    };
+    pair(mocha::CRUST, bg).add_modifier(BOLD)
 }
