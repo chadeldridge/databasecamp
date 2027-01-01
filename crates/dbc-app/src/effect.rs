@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use datagear::{AccessMode, ExecOpts};
 use datapack::config::ConnectionProfile;
-use datapack::script::{Approval, Fingerprint};
+use datapack::script::Fingerprint;
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::editor::TabId;
 use crate::message::PasteSpec;
+use crate::scripts::ApprovalDraft;
 use crate::settings::Settings;
 
 /// Impure operations requested by the pure state machine.
@@ -121,10 +122,10 @@ pub enum Effect {
         environment: Option<String>,
         mode: AccessMode,
     },
-    /// Append an approval record to `<lib_dir>/approvals.toml`.
+    /// Append an approval record to `<lib_dir>/approvals.toml` stamped with the current UTC time.
     WriteApproval {
         lib_dir: PathBuf,
-        approval: Approval,
+        approval: ApprovalDraft,
     },
     /// Remove approvals matching `fingerprint` from `<lib_dir>/approvals.toml`.
     RevokeApproval {

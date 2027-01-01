@@ -700,6 +700,33 @@ fn approve_overlay_100x30() {
 }
 
 #[test]
+fn approve_overlay_wide_terminal_does_not_overflow() {
+    use datapack::script::{load_script, prepare};
+    let sql = "SELECT 1;";
+    let d = datagear::sql::SqlDialect::postgres();
+    let p = prepare(load_script(sql, &d).expect("load"), &d).expect("prepare");
+    let ap = ApproveState {
+        script_id: "team/wide".into(),
+        lib_dir: "/shared/team".into(),
+        sql: p.sql().into(),
+        statements: p.statements().to_vec(),
+        vars: p.script().file.vars.clone(),
+        fingerprint: p.fingerprint().clone(),
+        modes: vec![AccessMode::View],
+        connections: vec!["prod".into()],
+        environments: vec!["prod".into()],
+        approved_by: "Alice".into(),
+        note: String::new(),
+        focus: ApproveField::Confirm,
+        confirm: false,
+    };
+    let mut s = state_for(Some(AccessMode::View));
+    s.overlay = Overlay::Approve(ap);
+    let (_, out) = render(&s, 800, 40);
+    assert!(out.contains("Approve Script: team/wide"));
+}
+
+#[test]
 fn pane_titles_reflect_custom_and_unbound_focus_keys() {
     use dbc_app::keymap::{Keymap, parse_keymap};
 
