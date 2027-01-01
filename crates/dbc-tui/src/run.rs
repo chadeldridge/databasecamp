@@ -14,7 +14,7 @@ use datapack::history::HistoryStore;
 use datapack::registry::GearRegistry;
 use datapack::session::{SessionContext, default_runtime_dir};
 use dbc_app::keymap::{Keymap, default_keymap_path, parse_keymap};
-use dbc_app::settings::{Settings, default_settings_path, parse_settings};
+use dbc_app::settings::{default_settings_path, load_optional_toml, load_settings_file};
 use dbc_app::{Message, Runtime, State, update};
 use futures_util::{Stream, StreamExt};
 use ratatui::Terminal;
@@ -43,7 +43,7 @@ pub struct AppConfig {
     pub app: App,
     /// Optional override path to `connections.toml`.
     pub profiles_path: Option<PathBuf>,
-    /// Optional override path to `settings.toml` (reserved for Phase 2d).
+    /// Optional override path to `settings.toml`.
     pub settings_path: Option<PathBuf>,
     /// Optional override path to `keymap.toml`.
     pub keymap_path: Option<PathBuf>,
@@ -96,62 +96,6 @@ fn build_session_context(idle_revert: Duration) -> SessionContext {
     }
 }
 
-fn load_settings_file(path: Option<&std::path::Path>) -> (Settings, Option<String>) {
-    let Some(path) = path else {
-        return (Settings::default(), None);
-    };
-    let label = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or("settings.toml");
-    let src = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return (Settings::default(), None),
-        Err(err) => {
-            let msg = format!("{label}: {err}");
-            tracing::warn!(path = %path.display(), error = %msg, "failed to read settings");
-            return (Settings::default(), Some(msg));
-        }
-    };
-    match parse_settings(&src, label) {
-        Ok(settings) => (settings, None),
-        Err(err) => {
-            let msg = err.to_string();
-            tracing::warn!(path = %path.display(), error = %msg, "failed to parse settings");
-            (Settings::default(), Some(msg))
-        }
-    }
-}
-
-fn load_keymap_file(path: Option<&std::path::Path>) -> (Keymap, Option<String>) {
-    let Some(path) = path else {
-        return (Keymap::from_registry(), None);
-    };
-    let label = path
-        .file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or("keymap.toml");
-    let src = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return (Keymap::from_registry(), None);
-        }
-        Err(err) => {
-            let msg = format!("{label}: {err}");
-            tracing::warn!(path = %path.display(), error = %msg, "failed to read keymap");
-            return (Keymap::from_registry(), Some(msg));
-        }
-    };
-    match parse_keymap(&src, label) {
-        Ok(bindings) => (Keymap::from_registry().with_user(bindings), None),
-        Err(err) => {
-            let msg = err.to_string();
-            tracing::warn!(path = %path.display(), error = %msg, "failed to parse keymap");
-            (Keymap::from_registry(), Some(msg))
-        }
-    }
-}
-
 fn load_initial_state(cfg: AppConfig) -> State {
     let AppConfig {
         app,
@@ -174,10 +118,14 @@ fn load_initial_state(cfg: AppConfig) -> State {
         },
         None => (Vec::new(), None),
     };
-    let resolved_settings_path = settings_path.or_else(default_settings_path);
-    let (settings, settings_error) = load_settings_file(resolved_settings_path.as_deref());
+    let (settings, settings_error) = load_settings_file(settings_path.as_deref());
     let resolved_keymap_path = keymap_path.or_else(default_keymap_path);
-    let (keymap, keymap_error) = load_keymap_file(resolved_keymap_path.as_deref());
+    let (keymap, keymap_error) = load_optional_toml(
+        resolved_keymap_path.as_deref(),
+        "keymap.toml",
+        Keymap::from_registry,
+        |src, label| parse_keymap(src, label).map(|b| Keymap::from_registry().with_user(b)),
+    );
 
     let mut state = State::new(profiles, app);
     state.apply_settings(settings);
@@ -213,6 +161,22 @@ fn dispatch(
     }
 }
 
+/// Installs error reporting, initializes logging, logs startup, and runs the TUI.
+///
+/// # Errors
+///
+/// Returns an error if `color_eyre` installation, logging initialization, or [`run`] fails.
+pub fn launch(cfg: AppConfig, bin_name: &str, version: &str) -> color_eyre::Result<()> {
+    color_eyre::install()?;
+
+    let log_dir =
+        crate::logging::default_log_dir().unwrap_or_else(|| std::env::temp_dir().join("dbc"));
+    let _log_guard = crate::logging::init_logging(&log_dir)?;
+    tracing::info!(version, "starting {bin_name}");
+
+    run(cfg)
+}
+
 /// Runs the interactive terminal application until the user quits.
 ///
 /// # Errors
@@ -229,7 +193,11 @@ pub fn run(cfg: AppConfig) -> color_eyre::Result<()> {
         .build()?;
 
     let app = cfg.app;
-    let resolved_settings_path = cfg.settings_path.clone().or_else(default_settings_path);
+    let resolved_settings_path = cfg.settings_path.or_else(default_settings_path);
+    let cfg = AppConfig {
+        settings_path: resolved_settings_path.clone(),
+        ..cfg
+    };
     let mut state = load_initial_state(cfg);
     let runtime = Runtime::new(
         rt.handle().clone(),

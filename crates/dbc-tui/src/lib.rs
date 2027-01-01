@@ -11,6 +11,6 @@ pub mod view;
 
 pub use event::map_key;
 pub use logging::{LogGuard, init_logging};
-pub use run::{AppConfig, run};
+pub use run::{AppConfig, launch, run};
 pub use terminal::TerminalGuard;
 pub use view::view;

@@ -106,6 +106,63 @@ pub fn default_settings_path() -> Option<PathBuf> {
     datapack::paths::project_dirs().map(|dirs| dirs.config_dir().join("settings.toml"))
 }
 
+/// Reads and parses an optional TOML configuration file.
+///
+/// Returns `(default_val(), None)` when `path` is `None` or the file does not exist.
+/// Read and parse errors are logged via `tracing::warn!` and returned alongside
+/// `default_val()`.
+#[must_use]
+pub fn load_optional_toml<T, E: std::fmt::Display>(
+    path: Option<&Path>,
+    default_name: &str,
+    default_val: impl FnOnce() -> T,
+    parse: impl FnOnce(&str, &str) -> Result<T, E>,
+) -> (T, Option<String>) {
+    let Some(path) = path else {
+        return (default_val(), None);
+    };
+    let label = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(default_name);
+    let src = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (default_val(), None),
+        Err(err) => {
+            let msg = format!("{label}: {err}");
+            tracing::warn!(
+                path = %path.display(),
+                error = %msg,
+                file = default_name,
+                "failed to read config file"
+            );
+            return (default_val(), Some(msg));
+        }
+    };
+    match parse(&src, label) {
+        Ok(val) => (val, None),
+        Err(err) => {
+            let msg = err.to_string();
+            tracing::warn!(
+                path = %path.display(),
+                error = %msg,
+                file = default_name,
+                "failed to parse config file"
+            );
+            (default_val(), Some(msg))
+        }
+    }
+}
+
+/// Loads and validates `settings.toml`, falling back to [`Settings::default`] on failure.
+///
+/// Missing files silently return defaults with no error message. Read and parse errors are
+/// logged via `tracing::warn!` and returned alongside defaults.
+#[must_use]
+pub fn load_settings_file(path: Option<&Path>) -> (Settings, Option<String>) {
+    load_optional_toml(path, "settings.toml", Settings::default, parse_settings)
+}
+
 /// Parses and validates `settings.toml` contents, reporting 1-based line and column on error.
 ///
 /// # Errors
