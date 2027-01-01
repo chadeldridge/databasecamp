@@ -13,8 +13,8 @@ use crate::editor::TabOrigin;
 use crate::effect::Effect;
 use crate::input::{Key, KeyCode};
 use crate::state::{Overlay, RunState, State};
+use crate::update::ALREADY_RUNNING_MSG;
 
-const ALREADY_RUNNING: &str = "a query is already running — F8 cancels";
 const DIRTY_NOTICE: &str = "running saved version";
 
 /// Single variable input field inside [`VarFormState`].
@@ -122,7 +122,7 @@ impl VarFormState {
 /// Resolves `run-script [id]`, opening the variable form or starting execution directly.
 pub(crate) fn open_or_run(s: &mut State, arg: Option<&str>, now: Instant) -> Vec<Effect> {
     if matches!(s.run, RunState::Running { .. }) {
-        s.status.set_warn(ALREADY_RUNNING);
+        s.status.set_warn(ALREADY_RUNNING_MSG);
         return Vec::new();
     }
     let res = resolve_script(s, arg);
@@ -147,7 +147,7 @@ fn resolve_script(
     s: &State,
     arg: Option<&str>,
 ) -> Result<(String, PathBuf, datapack::script::ScriptFile, bool), String> {
-    let (id, from_tab) = match (arg, &s.editor.tabs[s.editor.active].origin) {
+    let (id, from_tab) = match (arg, &s.editor.active_tab().origin) {
         (Some(id), _) => (id.to_owned(), false),
         (None, TabOrigin::Script { id, .. }) => (id.clone(), true),
         (None, _) => return Err("run-script needs a script id or script tab".into()),
@@ -183,7 +183,7 @@ pub(crate) fn handle_key(s: &mut State, key: Key, now: Instant) -> Vec<Effect> {
                 return start_run(s, form.script_id, form.path, inputs, dirty, now);
             }
             if matches!(s.run, RunState::Running { .. }) {
-                s.status.set_warn(ALREADY_RUNNING);
+                s.status.set_warn(ALREADY_RUNNING_MSG);
             }
         }
         KeyCode::BackTab | KeyCode::Up | KeyCode::Tab if key.code != KeyCode::Tab || m.shift => {
@@ -221,6 +221,7 @@ fn start_run(
     now: Instant,
 ) -> Vec<Effect> {
     s.run = RunState::Running { started: now };
+    s.status.approval = None;
     if dirty {
         s.status.set_info(DIRTY_NOTICE);
     } else {

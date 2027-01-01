@@ -1,6 +1,7 @@
 //! Script browser overlay state and matching helpers.
 
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
 
 use datagear::sql::SqlDialect;
 use datagear::template::VarDecl;
@@ -9,15 +10,27 @@ use datapack::script::{
 };
 use serde::Serialize;
 
-use crate::palette::fuzzy;
+use crate::palette::fuzzy::FuzzyList;
 use crate::state::{Conn, State};
 
 /// Headless state for the saved-scripts browser overlay.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ScriptBrowserState {
-    pub query: String,
-    pub selected: usize,
-    pub matches: Vec<usize>,
+    pub list: FuzzyList,
+}
+
+impl Deref for ScriptBrowserState {
+    type Target = FuzzyList;
+
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl DerefMut for ScriptBrowserState {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.list
+    }
 }
 
 /// One script paired with the library that owns it.
@@ -47,7 +60,7 @@ impl ScriptBrowserState {
         browser
     }
 
-    /// Recomputes [`Self::matches`] against `libraries` and resets [`Self::selected`] to `0`.
+    /// Recomputes `matches` against `libraries` and resets `selected` to `0`.
     pub fn refresh(&mut self, libraries: &[LoadedLibrary]) {
         let haystacks: Vec<String> = libraries
             .iter()
@@ -57,30 +70,13 @@ impl ScriptBrowserState {
                 _ => s.id.clone(),
             })
             .collect();
-        let refs: Vec<&str> = haystacks.iter().map(String::as_str).collect();
-        self.matches = fuzzy::rank(&self.query, &refs)
-            .into_iter()
-            .map(|(i, _)| i)
-            .collect();
-        self.selected = 0;
-    }
-
-    /// Moves selection up by one row, clamping at `0`.
-    pub const fn move_up(&mut self) {
-        self.selected = self.selected.saturating_sub(1);
-    }
-
-    /// Moves selection down by one row, clamping at the last match.
-    pub fn move_down(&mut self) {
-        if !self.matches.is_empty() {
-            self.selected = (self.selected + 1).min(self.matches.len() - 1);
-        }
+        self.list.refresh(&haystacks);
     }
 
     /// Returns the currently highlighted entry from `all`, if any.
     #[must_use]
     pub fn selected_entry<'a>(&self, all: &[ScriptEntry<'a>]) -> Option<ScriptEntry<'a>> {
-        all.get(*self.matches.get(self.selected)?).copied()
+        all.get(self.list.selected_index()?).copied()
     }
 }
 

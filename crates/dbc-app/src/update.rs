@@ -8,6 +8,7 @@ use datagear::sql::{StatementSpan, split_spans};
 use datagear::{AccessMode, ExecOpts};
 use datapack::guard::App;
 use datapack::script::all_effective_approvals;
+use datapack::session::RunOutcome;
 
 use crate::command;
 use crate::editor::{EditorMsg, TabOrigin};
@@ -19,6 +20,7 @@ use crate::message::{GridMsg, Message, ModeChangeReason, PasteSpec};
 use crate::mode::format_idle_duration;
 use crate::palette::complete::{self, Completion};
 use crate::palette::ex::{self, ExCommand, ExCtx, SubstituteConfirmState, substitute};
+use crate::palette::fuzzy::FuzzyKey;
 use crate::palette::{PaletteForm, PaletteState, cmdline, rank_commands};
 use crate::scripts::browser::{self, ScriptBrowserState};
 use crate::state::{
@@ -28,7 +30,7 @@ use crate::state::{
 use crate::vim::registers::{Register, RegisterKind};
 use crate::vim::{self, ClipboardPolicy, VimMode, VimOutcome};
 
-const ALREADY_RUNNING_MSG: &str = "a query is already running — F8 cancels";
+pub(crate) const ALREADY_RUNNING_MSG: &str = "a query is already running — F8 cancels";
 const SCOUT_LOCKED_MSG: &str = "DataScout is locked to VIEW";
 const CLIPBOARD_UNAVAILABLE_MSG: &str = "clipboard unavailable; used the unnamed register";
 const SCRIPT_CHECK_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -149,7 +151,7 @@ pub fn update(state: &mut State, msg: Message, now: Instant) -> Vec<Effect> {
         Message::PasteClipboard(paste) => vec![Effect::ClipboardGet { paste }],
         Message::ClipboardText { text, paste } => handle_clipboard_text(state, text, paste, now),
         Message::ClipboardFailed { paste } => handle_clipboard_failed(state, paste, now),
-        Message::ReplayVimKeys(keys) => replay_vim_keys(state, keys, now),
+        Message::ReplayVimKeys(keys) => replay_vim_keys(state, &keys, now),
         Message::Ex(cmd) => handle_ex(state, &cmd, now),
         Message::OpenHistory => vec![Effect::LoadHistory],
         Message::HistoryLoaded(entries) => {
@@ -193,28 +195,11 @@ fn handle_scripts_msg(state: &mut State, msg: Message, now: Instant) -> Vec<Effe
             state.status.set_error(err);
             Vec::new()
         }
-        Message::RunScript(arg) => {
-            let fx = crate::scripts::varform::open_or_run(state, arg.as_deref(), now);
-            clear_approval_if_script_started(state, &fx);
-            fx
-        }
-        Message::ScriptRunFinished { outcome, .. } => {
-            state.run = RunState::Idle;
-            let badge = outcome.approval.as_ref().map(ApprovalBadge::from_approval);
-            state.grid.set_results(outcome);
-            state.status.clear();
-            state.status.approval = badge;
-            Vec::new()
-        }
-        Message::ScriptRunFailed { error, .. } => {
-            state.run = RunState::Idle;
-            state.grid.error = Some(error.clone());
-            state.status.approval = None;
-            state.status.set_error(error);
-            Vec::new()
-        }
+        Message::RunScript(arg) => crate::scripts::varform::open_or_run(state, arg.as_deref(), now),
+        Message::ScriptRunFinished { outcome, .. } => finish_run(state, outcome, true),
+        Message::ScriptRunFailed { error, .. } => fail_run(state, error),
         Message::ScriptChecked { tab, check } => {
-            if let Some(t) = state.editor.tabs.iter_mut().find(|t| t.id == tab)
+            if let Some(t) = state.editor.tab_mut(tab)
                 && t.dirty_since.is_none()
             {
                 t.check = check;
@@ -225,7 +210,7 @@ fn handle_scripts_msg(state: &mut State, msg: Message, now: Instant) -> Vec<Effe
             state.status.set_info(format!("saved {id}"));
             state.scripts.loading = true;
             let mut effects = vec![Effect::LoadLibraries];
-            if let Some(t) = state.editor.tabs.iter_mut().find(|t| t.id == tab) {
+            if let Some(t) = state.editor.tab_mut(tab) {
                 t.dirty_since = None;
                 if let TabOrigin::Script { approved_fps, .. } = &t.origin {
                     effects.push(Effect::CheckScript {
@@ -346,7 +331,7 @@ fn handle_file_or_stub_msg(state: &mut State, msg: Message) -> Vec<Effect> {
 
 fn handle_save_script(state: &mut State, arg: Option<&str>) -> Vec<Effect> {
     const NEEDS_NAME: &str = "save-script needs a name, e.g. :w personal/report.sql";
-    let tab = &state.editor.tabs[state.editor.active];
+    let tab = state.editor.active_tab();
     let tab_id = tab.id;
     let text = tab.editor.buffer.text();
 
@@ -526,14 +511,10 @@ fn handle_export_msg(state: &mut State, msg: Message) -> Vec<Effect> {
     }
 }
 
-fn replay_vim_keys(state: &mut State, keys: Vec<Key>, now: Instant) -> Vec<Effect> {
-    if !state.vim_mode() || keys.is_empty() {
-        return Vec::new();
-    }
-    state.editor.current_mut().apply(EditorMsg::BeginUndoGroup);
+fn replay_keys(state: &mut State, keys: &[Key], stop_on_idle: bool, now: Instant) -> Vec<Effect> {
     state.vim.set_replaying(true);
     let mut effects = Vec::new();
-    for key in keys {
+    for &key in keys {
         if let VimOutcome::Handled(msgs) = vim::handle(
             &mut state.vim,
             &state.editor.current().buffer,
@@ -544,7 +525,7 @@ fn replay_vim_keys(state: &mut State, keys: Vec<Key>, now: Instant) -> Vec<Effec
                 effects.extend(update(state, m, now));
             }
         }
-        if state.vim.is_idle_normal() {
+        if stop_on_idle && state.vim.is_idle_normal() {
             break;
         }
     }
@@ -552,6 +533,15 @@ fn replay_vim_keys(state: &mut State, keys: Vec<Key>, now: Instant) -> Vec<Effec
     if !state.vim.is_idle_normal() {
         leave_vim_insert(state);
     }
+    effects
+}
+
+fn replay_vim_keys(state: &mut State, keys: &[Key], now: Instant) -> Vec<Effect> {
+    if !state.vim_mode() || keys.is_empty() {
+        return Vec::new();
+    }
+    state.editor.current_mut().apply(EditorMsg::BeginUndoGroup);
+    let effects = replay_keys(state, keys, true, now);
     state.editor.current_mut().apply(EditorMsg::EndUndoGroup);
     effects
 }
@@ -668,18 +658,9 @@ const fn is_editor_buffer_edit(msg: &EditorMsg) -> bool {
     )
 }
 
-fn clear_approval_if_script_started(state: &mut State, effects: &[Effect]) {
-    if effects
-        .iter()
-        .any(|e| matches!(e, Effect::RunScript { .. }))
-    {
-        state.status.approval = None;
-    }
-}
-
 fn mark_active_tab_edited(state: &mut State, now: Instant) {
     state.status.approval = None;
-    let tab = &mut state.editor.tabs[state.editor.active];
+    let tab = state.editor.active_tab_mut();
     if matches!(tab.origin, TabOrigin::Script { .. }) {
         tab.dirty_since = Some(now);
     }
@@ -835,9 +816,7 @@ fn handle_key(state: &mut State, key: Key, now: Instant) -> Vec<Effect> {
         return effects;
     }
     if matches!(state.overlay, Overlay::VarForm(_)) {
-        let fx = crate::scripts::varform::handle_key(state, key, now);
-        clear_approval_if_script_started(state, &fx);
-        effects.extend(fx);
+        effects.extend(crate::scripts::varform::handle_key(state, key, now));
         return effects;
     }
     if matches!(state.overlay, Overlay::History(_)) {
@@ -1065,25 +1044,7 @@ fn replay_normal_line(state: &mut State, keys: &[Key], line: usize, now: Instant
     let cur = state.editor.current().buffer.line_to_char(line);
     state.editor.current_mut().buffer.set_cursor(cur, None);
     let _ = state.vim.leave_insert();
-    state.vim.set_replaying(true);
-    let mut effects = Vec::new();
-    for &key in keys {
-        if let VimOutcome::Handled(msgs) = vim::handle(
-            &mut state.vim,
-            &state.editor.current().buffer,
-            key,
-            &state.vim_options,
-        ) {
-            for m in msgs {
-                effects.extend(update(state, m, now));
-            }
-        }
-    }
-    state.vim.set_replaying(false);
-    if !state.vim.is_idle_normal() {
-        leave_vim_insert(state);
-    }
-    effects
+    replay_keys(state, keys, false, now)
 }
 
 fn handle_normal_ex(
@@ -1160,39 +1121,14 @@ fn handle_global_ex(state: &mut State, cmd: &ex::GlobalCmd, now: Instant) -> Vec
 }
 
 fn handle_script_browser_key(state: &mut State, key: Key) {
-    let is_up = key.code == KeyCode::Up || key == Key::ctrl('p');
-    let is_down = key.code == KeyCode::Down || key == Key::ctrl('n');
-    let is_printable = !key.mods.ctrl && !key.mods.alt && !key.mods.super_;
-    if key.code == KeyCode::Esc {
-        state.overlay = Overlay::None;
+    let Overlay::ScriptBrowser(ref mut browser) = state.overlay else {
         return;
-    }
-    if is_up || is_down {
-        if let Overlay::ScriptBrowser(ref mut browser) = state.overlay {
-            if is_up {
-                browser.move_up();
-            } else {
-                browser.move_down();
-            }
-        }
-        return;
-    }
-    match key.code {
-        KeyCode::Enter => handle_script_browser_enter(state),
-        KeyCode::Backspace => {
-            if let Overlay::ScriptBrowser(ref mut browser) = state.overlay
-                && browser.query.pop().is_some()
-            {
-                browser.refresh(&state.scripts.libraries);
-            }
-        }
-        KeyCode::Char(ch) if is_printable && !ch.is_control() => {
-            if let Overlay::ScriptBrowser(ref mut browser) = state.overlay {
-                browser.query.push(ch);
-                browser.refresh(&state.scripts.libraries);
-            }
-        }
-        _ => {}
+    };
+    match browser.list.handle_key(key, false) {
+        FuzzyKey::Close => state.overlay = Overlay::None,
+        FuzzyKey::QueryChanged => browser.refresh(&state.scripts.libraries),
+        FuzzyKey::Submit => handle_script_browser_enter(state),
+        FuzzyKey::Moved | FuzzyKey::Ignored => {}
     }
 }
 
@@ -1717,6 +1653,27 @@ fn dialect_of(conn: &Conn) -> Option<&str> {
     }
 }
 
+fn finish_run(state: &mut State, outcome: RunOutcome, with_approval: bool) -> Vec<Effect> {
+    state.run = RunState::Idle;
+    let badge = with_approval
+        .then(|| outcome.approval.as_ref().map(ApprovalBadge::from_approval))
+        .flatten();
+    state.grid.set_results(outcome);
+    state.status.clear();
+    if with_approval {
+        state.status.approval = badge;
+    }
+    Vec::new()
+}
+
+fn fail_run(state: &mut State, error: String) -> Vec<Effect> {
+    state.run = RunState::Idle;
+    state.grid.error = Some(error.clone());
+    state.status.approval = None;
+    state.status.set_error(error);
+    Vec::new()
+}
+
 fn start_run(state: &mut State, text: String, now: Instant) -> Vec<Effect> {
     state.run = RunState::Running { started: now };
     state.status.approval = None;
@@ -1776,19 +1733,8 @@ fn handle_run_lifecycle(state: &mut State, msg: Message, now: Instant) -> Vec<Ef
             state.status.set_info("no query is running");
             Vec::new()
         }
-        Message::RunFinished(outcome) => {
-            state.run = RunState::Idle;
-            state.grid.set_results(outcome);
-            state.status.clear();
-            Vec::new()
-        }
-        Message::RunFailed(err) => {
-            state.run = RunState::Idle;
-            state.grid.error = Some(err.clone());
-            state.status.approval = None;
-            state.status.set_error(err);
-            Vec::new()
-        }
+        Message::RunFinished(outcome) => finish_run(state, outcome, false),
+        Message::RunFailed(err) => fail_run(state, err),
         _ => Vec::new(),
     }
 }

@@ -119,7 +119,7 @@ fn complete_arg(kind: ArgKind, prefix: &str, state: &State) -> Completion {
             crate::settings::SETTING_NAMES.iter().copied(),
             prefix,
         )),
-        ArgKind::None | ArgKind::TabIndex | ArgKind::Rest | ArgKind::Delta | ArgKind::Direction => {
+        ArgKind::TabIndex | ArgKind::Rest | ArgKind::Delta | ArgKind::Direction => {
             Completion::Candidates(Vec::new())
         }
     }

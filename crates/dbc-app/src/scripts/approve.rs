@@ -55,7 +55,7 @@ pub(crate) fn request(s: &mut State, approve: bool) -> Vec<Effect> {
         let Conn::Connected(info) = &s.conn else {
             return Err("not connected".into());
         };
-        let tab = &s.editor.tabs[s.editor.active];
+        let tab = s.editor.active_tab();
         let TabOrigin::Script { id, path, .. } = &tab.origin else {
             let cmd = if approve {
                 "approve-script"
