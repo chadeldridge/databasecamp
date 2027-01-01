@@ -2,7 +2,7 @@
 source: crates/dbc-tui/tests/snapshots.rs
 expression: "render(&s, 50, 10).1"
 ---
-┌ Editor ────────────────────────────────────────┐
+┌ Editor (F3) ───────────────────────────────────┐
 │ Scratch 1                                      │
 │ 1 SELECT 42;                                   │
 │                                                │

@@ -175,6 +175,64 @@ impl Key {
         let code = parse_key_code(rest)?;
         Ok(Self::new(code, mods))
     }
+
+    /// Formats this key chord as a concise UI label (for example `"F1"`, `"Alt+1"`, or
+    /// `"Ctrl+Shift+P"`).
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        let key = Self::new(self.code, self.mods);
+        let has_non_shift = key.mods.ctrl || key.mods.alt || key.mods.super_;
+        let omit_shift = !has_non_shift && matches!(key.code, KeyCode::Char(c) if c.is_uppercase());
+        let mut out = String::new();
+        if key.mods.ctrl {
+            out.push_str("Ctrl+");
+        }
+        if key.mods.alt {
+            out.push_str("Alt+");
+        }
+        if key.mods.shift && !omit_shift {
+            out.push_str("Shift+");
+        }
+        if key.mods.super_ {
+            out.push_str("Super+");
+        }
+        match key.code {
+            KeyCode::Char(' ') => out.push_str("Space"),
+            KeyCode::Char(c) if has_non_shift && c.is_ascii_lowercase() => {
+                out.push(c.to_ascii_uppercase());
+            }
+            KeyCode::Char(c) => out.push(c),
+            KeyCode::F(n) => {
+                out.push('F');
+                out.push_str(&n.to_string());
+            }
+            KeyCode::Up => out.push_str("Up"),
+            KeyCode::Down => out.push_str("Down"),
+            KeyCode::Left => out.push_str("Left"),
+            KeyCode::Right => out.push_str("Right"),
+            KeyCode::Enter => out.push_str("Enter"),
+            KeyCode::Esc => out.push_str("Esc"),
+            KeyCode::Tab => out.push_str("Tab"),
+            KeyCode::BackTab => out.push_str("Shift+Tab"),
+            KeyCode::Backspace => out.push_str("Backspace"),
+            KeyCode::Delete => out.push_str("Del"),
+            KeyCode::Home => out.push_str("Home"),
+            KeyCode::End => out.push_str("End"),
+            KeyCode::PageUp => out.push_str("PgUp"),
+            KeyCode::PageDown => out.push_str("PgDn"),
+            KeyCode::Insert => out.push_str("Ins"),
+        }
+        out
+    }
+}
+
+/// Formats a sequence of key chords as a space-separated UI label.
+#[must_use]
+pub fn format_keys_label(keys: &[Key]) -> String {
+    keys.iter()
+        .map(Key::display_label)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn parse_key_code(token: &str) -> Result<KeyCode, KeyParseError> {
@@ -460,5 +518,25 @@ mod tests {
             let parsed = Key::parse(&formatted).expect("formatted key must parse");
             prop_assert_eq!(parsed, key);
         }
+    }
+
+    #[test]
+    fn display_label_formats_human_readable_chords() {
+        let label = |s: &str| Key::parse(s).expect("valid key").display_label();
+        assert_eq!(label("f1"), "F1");
+        assert_eq!(label("alt-1"), "Alt+1");
+        assert_eq!(label("ctrl-shift-p"), "Ctrl+Shift+P");
+        assert_eq!(label("space"), "Space");
+        assert_eq!(label("backtab"), "Shift+Tab");
+        assert_eq!(label("escape"), "Esc");
+        assert_eq!(label("pageup"), "PgUp");
+        assert_eq!(label("pagedown"), "PgDn");
+        assert_eq!(label("delete"), "Del");
+        assert_eq!(label("insert"), "Ins");
+        let gg = [
+            Key::parse("g").expect("valid key"),
+            Key::parse("g").expect("valid key"),
+        ];
+        assert_eq!(super::format_keys_label(&gg), "g g");
     }
 }

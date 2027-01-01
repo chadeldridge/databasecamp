@@ -1,12 +1,12 @@
 //! Introspected schema tree pane renderer.
 
-use dbc_app::{Conn, State};
+use dbc_app::{Conn, Focus, State};
 use ratatui::{Frame, layout::Rect, text::Line, widgets::Paragraph};
 
 use crate::{panes, theme};
 
 pub fn render(state: &State, frame: &mut Frame, area: Rect, focused: bool) {
-    let Some(inner) = panes::pane_inner(" Schema ", focused, frame, area) else {
+    let Some(inner) = panes::pane_inner(state, Focus::Schema, focused, frame, area) else {
         return;
     };
     let rows = state.schema.rows();

@@ -16,7 +16,7 @@ pub mod substitute;
 pub mod trust;
 pub mod varform;
 
-use dbc_app::theme::mocha;
+use dbc_app::{Focus, State, theme::mocha};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
@@ -25,12 +25,19 @@ use ratatui::widgets::{Block, Clear, List, ListItem, Paragraph};
 
 use crate::{layout, theme};
 
-pub(crate) fn pane_inner(title: &str, foc: bool, f: &mut Frame, area: Rect) -> Option<Rect> {
+pub(crate) fn pane_inner(
+    state: &State,
+    pane: Focus,
+    foc: bool,
+    f: &mut Frame,
+    area: Rect,
+) -> Option<Rect> {
     let ts = if foc {
         theme::border(true)
     } else {
         theme::SUBTEXT
     };
+    let title = format!(" {} ", state.pane_title(pane));
     let b = Block::bordered().title(title).title_style(ts);
     let b = b.border_style(theme::border(foc)).style(theme::CANVAS);
     let inner = b.inner(area);

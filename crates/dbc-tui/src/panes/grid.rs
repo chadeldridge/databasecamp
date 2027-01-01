@@ -2,7 +2,7 @@
 
 use datagear::Value;
 use dbc_app::grid::cell_text;
-use dbc_app::{State, theme::mocha};
+use dbc_app::{Focus, State, theme::mocha};
 use ratatui::Frame;
 use ratatui::layout::{Constraint as C, Layout, Rect};
 use ratatui::style::Modifier;
@@ -11,7 +11,7 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table, Wrap};
 use crate::{panes, theme};
 
 pub fn render(state: &State, frame: &mut Frame, area: Rect, focused: bool) {
-    let Some(mut area) = panes::pane_inner(" Results ", focused, frame, area) else {
+    let Some(mut area) = panes::pane_inner(state, Focus::Grid, focused, frame, area) else {
         return;
     };
     if let Some(err) = &state.grid.error {

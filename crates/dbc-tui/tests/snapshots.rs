@@ -698,3 +698,38 @@ fn approve_overlay_100x30() {
     assert!(joined.contains(SAFEGUARD_NOTICE), "missing notice:\n{out}");
     insta::assert_snapshot!("approve_overlay_100x30", out);
 }
+
+#[test]
+fn pane_titles_reflect_custom_and_unbound_focus_keys() {
+    use dbc_app::keymap::{Keymap, parse_keymap};
+
+    let mut s = state_for(None);
+    let default_out = render(&s, 100, 30).1;
+    for expected in [
+        " Connections (F1) ",
+        " Schema (F2) ",
+        " Editor (F3) ",
+        " Results (F4) ",
+    ] {
+        assert!(
+            default_out.contains(expected),
+            "missing {expected:?} in:\n{default_out}"
+        );
+    }
+
+    let user = parse_keymap(
+        "[[bind]]\nkeys = \"alt-1\"\ncommand = \"focus connections\"\n[[bind]]\nkeys = \"f2\"\nunbind = true\n",
+        "keymap.toml",
+    )
+    .expect("parse keymap");
+    s.keymap = Keymap::defaults().with_user(user);
+    let custom_out = render(&s, 100, 30).1;
+    assert!(
+        custom_out.contains(" Connections (Alt+1) "),
+        "missing remapped title in:\n{custom_out}"
+    );
+    assert!(
+        custom_out.contains(" Schema ") && !custom_out.contains("Schema (F2)"),
+        "expected unbound Schema title without (F2) in:\n{custom_out}"
+    );
+}

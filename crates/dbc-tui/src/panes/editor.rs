@@ -1,7 +1,7 @@
 //! SQL editor pane renderer (tab bar, line-number gutter, selection, wide-char cursor).
 
 use dbc_app::vim::search;
-use dbc_app::{OverlayKind, ScriptCheck, State, editor::Selection, theme::mocha};
+use dbc_app::{Focus, OverlayKind, ScriptCheck, State, editor::Selection, theme::mocha};
 use ratatui::Frame;
 use ratatui::layout::{Constraint as C, Layout, Rect};
 use ratatui::style::Modifier;
@@ -14,7 +14,7 @@ use crate::{panes, theme};
 const STALE_APPROVAL_SUFFIX: &str = " — approval no longer applies";
 
 pub fn render(state: &State, frame: &mut Frame, area: Rect, focused: bool) {
-    let Some(inner) = panes::pane_inner(" Editor ", focused, frame, area) else {
+    let Some(inner) = panes::pane_inner(state, Focus::Editor, focused, frame, area) else {
         return;
     };
     let [tab_r, body] = Layout::vertical([C::Length(1), C::Min(0)]).areas(inner);

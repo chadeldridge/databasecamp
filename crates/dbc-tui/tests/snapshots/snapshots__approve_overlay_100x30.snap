@@ -2,7 +2,7 @@
 source: crates/dbc-tui/tests/snapshots.rs
 expression: out
 ---
-┌ Connections ───────────────┐┌ Editor ────────────────────────────────────────────────────────────┐
+┌ Connections (F1) ──────────┐┌ Editor (F3) ───────────────────────────────────────────────────────┐
 │  d┌ Approve Script: team/purge-sessions ─────────────────────────────────────────────────────┐   │
 │● p│SQL:                                                                                      │   │
 │   │  DELETE FROM sessions WHERE age_days > $1;                                               │   │
