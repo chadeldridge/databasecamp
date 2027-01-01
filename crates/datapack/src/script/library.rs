@@ -7,11 +7,11 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
+use super::edit::read_approvals_src;
 use super::{Approval, ApprovalsFile, ScriptFile, TrustState, TrustStore, parse_script};
 
 const MAX_DEPTH: usize = 8;
 const PERSONAL_LABEL: &str = "personal";
-const APPROVALS_FILE: &str = "approvals.toml";
 
 /// Whether a script library is the user's personal folder or a shared one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,19 +128,16 @@ pub fn load_library(lib: &LibraryRef, trust: &TrustStore) -> LoadedLibrary {
         LibraryKind::Personal => TrustState::Personal,
         LibraryKind::Shared => TrustState::Untrusted,
     };
-    let approvals_path = lib.dir.join(APPROVALS_FILE);
     let (trust_state, approvals, approvals_src, approvals_error) =
-        match std::fs::read_to_string(&approvals_path) {
-            Ok(src) => match trust.load_effective_approvals(&lib.dir, &src) {
+        match read_approvals_src(&lib.dir) {
+            Ok(Some(src)) => match trust.load_effective_approvals(&lib.dir, &src) {
                 Ok((st, file)) => (st, file, Some(src), None),
                 Err(e) => {
                     let st = trust.state(&lib.dir, &src);
                     (st, ApprovalsFile::default(), Some(src), Some(e.to_string()))
                 }
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                (default_trust, ApprovalsFile::default(), None, None)
-            }
+            Ok(None) => (default_trust, ApprovalsFile::default(), None, None),
             Err(e) => (
                 default_trust,
                 ApprovalsFile::default(),
@@ -195,7 +192,9 @@ fn walk_dir(lib: &LibraryRef, dir: &Path, depth: usize, out: &mut Vec<LibraryScr
     }
 }
 
-fn script_id(lib: &LibraryRef, path: &Path) -> String {
+/// Computes the script id `<label>/<relative path without .sql>` using `/` separators.
+#[must_use]
+pub fn script_id(lib: &LibraryRef, path: &Path) -> String {
     let rel = path.strip_prefix(&lib.dir).unwrap_or(path);
     let mut parts = Vec::new();
     for component in rel.components() {

@@ -228,11 +228,9 @@ impl Session {
     /// Returns [`SessionError::Mode`] if disallowed, or credential/driver errors
     /// if reconnecting or updating the guard fails.
     pub async fn switch_mode(&mut self, to: AccessMode, now: Instant) -> Result<(), SessionError> {
-        let old_mode = self.mode_state.current();
-        let next_state = self.mode_state.clone().switch(to, now)?;
-        let new_mode = next_state.current();
-        self.apply_mode_transition(old_mode, new_mode, next_state)
-            .await
+        let next = self.mode_state.clone().switch(to, now)?;
+        self.apply_next_mode(next).await?;
+        Ok(())
     }
 
     /// Updates the idle timeout before an elevated mode reverts to default.
@@ -246,20 +244,11 @@ impl Session {
     ///
     /// Returns credential or driver errors if reconnecting or updating the guard fails.
     pub async fn tick(&mut self, now: Instant) -> Result<Option<AccessMode>, SessionError> {
-        let old_mode = self.mode_state.current();
         let reverted = self
             .mode_state
             .clone()
             .revert_if_idle(now, self.idle_revert);
-        let new_mode = reverted.current();
-        if new_mode == old_mode {
-            self.mode_state = reverted;
-            Ok(None)
-        } else {
-            self.apply_mode_transition(old_mode, new_mode, reverted)
-                .await?;
-            Ok(Some(new_mode))
-        }
+        self.apply_next_mode(reverted).await
     }
 
     /// Classifies `text` using the fail-closed guard classifier.
@@ -302,14 +291,23 @@ impl Session {
     }
 
     async fn touch_activity(&mut self, now: Instant) -> Result<(), SessionError> {
-        let old_mode = self.mode_state.current();
         let next = self.mode_state.clone().touch(now, self.idle_revert);
+        self.apply_next_mode(next).await?;
+        Ok(())
+    }
+
+    async fn apply_next_mode(
+        &mut self,
+        next: ModeState,
+    ) -> Result<Option<AccessMode>, SessionError> {
+        let old_mode = self.mode_state.current();
         let new_mode = next.current();
         if new_mode == old_mode {
             self.mode_state = next;
-            Ok(())
+            Ok(None)
         } else {
-            self.apply_mode_transition(old_mode, new_mode, next).await
+            self.apply_mode_transition(old_mode, new_mode, next).await?;
+            Ok(Some(new_mode))
         }
     }
 

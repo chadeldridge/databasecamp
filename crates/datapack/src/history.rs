@@ -15,6 +15,8 @@ use datagear::template::VarDecl;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
+use crate::script::atomic::{create_private_dir, parent_dir};
+
 /// Default rotation limit: 10 MiB.
 const DEFAULT_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
@@ -267,27 +269,6 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let month = u32::try_from(m).unwrap_or(1);
     let day = u32::try_from(d).unwrap_or(1);
     (year, month, day)
-}
-
-fn parent_dir(path: &Path) -> &Path {
-    match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    }
-}
-
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(dir)
 }
 
 #[cfg(unix)]

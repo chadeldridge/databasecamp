@@ -102,27 +102,10 @@ pub fn plan_adhoc<'a>(
     plan_run(app, mode, profile, stmts, None, &[])
 }
 
-/// Decides whether a script may run and with which login.
+/// Shared implementation for [`plan_adhoc`] and [`plan_script`].
 ///
-/// Checks, in order:
-/// 1. DataScout: any `DataWrite`, `SchemaChange` or `Destructive` statement is
-///    refused with [`RunDenied::ScoutWrite`], approval or not. DataScout is
-///    View-locked, so `mode` is treated as View there whatever is passed.
-/// 2. A `mode` above `profile.max_mode` is refused with
-///    [`RunDenied::ModeAboveCeiling`]; this fails closed on an inconsistent
-///    session rather than trusting it.
-/// 3. If `mode` permits every statement, the run is normal: `mode`'s login,
-///    no approval.
-/// 4. Otherwise the first approval in `approvals` (slice order) that applies
-///    to `fp`, `mode` and `profile` is used. With none, or with `fp` `None`
-///    (ad-hoc text), the run is refused with [`RunDenied::NotPermitted`].
-/// 5. Every statement of known kind must be permitted by `profile.max_mode`,
-///    else [`RunDenied::AboveCeiling`]. `Unknown` statements are exempt.
-/// 6. The login is that of [`required_mode`] if within `max_mode`, otherwise
-///    of `max_mode`; always View for DataScout. The approval is unverified
-///    when any statement is `Unknown`.
-///
-/// `TransactionControl` is permitted in every mode.
+/// Applies the check order documented on [`plan_script`]; when `fp` is `None`
+/// (ad-hoc text), step 4 finds no approval.
 fn plan_run<'a>(
     app: App,
     mode: AccessMode,
