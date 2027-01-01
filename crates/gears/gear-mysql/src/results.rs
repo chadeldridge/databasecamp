@@ -1,4 +1,6 @@
-use datagear::{Column, DriverError, StatementResult, Value, template::ParamValue};
+use datagear::{
+    Column, DriverError, ResultCollector, StatementResult, Value, template::ParamValue,
+};
 use mysql_async::{
     Conn, Params, QueryResult,
     consts::ColumnType,
@@ -13,17 +15,10 @@ pub(crate) enum Event {
     Ok(u64),
 }
 
-struct ActiveRows {
-    columns: Vec<Column>,
-    rows: Vec<Vec<Value>>,
-    total_rows: u64,
-    truncated: bool,
-}
-
 pub(crate) struct Collector {
     max_rows: usize,
     sets: Vec<StatementResult>,
-    active: Option<ActiveRows>,
+    active: Option<ResultCollector>,
 }
 
 impl Collector {
@@ -37,13 +32,7 @@ impl Collector {
 
     fn flush_active(&mut self) {
         if let Some(active) = self.active.take() {
-            self.sets.push(StatementResult {
-                columns: active.columns,
-                rows: active.rows,
-                rows_affected: None,
-                truncated: active.truncated,
-                total_rows: Some(active.total_rows),
-            });
+            self.sets.push(active.finish());
         }
     }
 
@@ -51,21 +40,11 @@ impl Collector {
         match event {
             Event::Columns(columns) => {
                 self.flush_active();
-                self.active = Some(ActiveRows {
-                    columns,
-                    rows: Vec::new(),
-                    total_rows: 0,
-                    truncated: false,
-                });
+                self.active = Some(ResultCollector::new(columns, self.max_rows));
             }
             Event::Row(row) => {
                 if let Some(active) = &mut self.active {
-                    active.total_rows += 1;
-                    if active.rows.len() < self.max_rows {
-                        active.rows.push(row);
-                    } else {
-                        active.truncated = true;
-                    }
+                    active.push_row(row);
                 }
             }
             Event::Ok(rows_affected) => {

@@ -6,7 +6,7 @@ use std::pin::pin;
 
 use bytes::BytesMut;
 use datagear::template::ParamValue;
-use datagear::{Column, DriverError, StatementResult};
+use datagear::{Column, DriverError, ResultCollector, StatementResult};
 use futures_util::TryStreamExt;
 use secrecy::ExposeSecret;
 use tokio_postgres::Client;
@@ -102,31 +102,20 @@ pub(crate) async fn run(
         })
         .collect();
 
-    let mut rows = Vec::new();
-    let mut total_rows: u64 = 0;
-    let mut truncated = false;
+    let mut collector = ResultCollector::new(columns, max_rows);
 
     while let Some(row) = stream.try_next().await.map_err(error::map)? {
-        total_rows += 1;
-        if rows.len() < max_rows {
+        collector.try_push_row_with(|| {
             let mut vals = Vec::with_capacity(row.len());
             for i in 0..row.len() {
                 let cell = row.try_get::<_, RawCell>(i).map_err(error::map)?.0;
                 vals.push(cell);
             }
-            rows.push(vals);
-        } else {
-            truncated = true;
-        }
+            Ok(vals)
+        })?;
     }
 
-    Ok(vec![StatementResult {
-        columns,
-        rows,
-        rows_affected: None,
-        truncated,
-        total_rows: Some(total_rows),
-    }])
+    Ok(vec![collector.finish()])
 }
 
 #[cfg(test)]

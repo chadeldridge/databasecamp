@@ -13,23 +13,20 @@ pub(crate) fn map_server(code: u16, state: &str, message: String) -> DriverError
 }
 
 pub(crate) fn map(err: Error) -> DriverError {
-    match err {
-        Error::Server(s) => map_server(s.code, &s.state, s.message),
-        Error::Io(IoError::Tls(t)) => DriverError::Tls(t.to_string()),
-        Error::Io(IoError::Io(io)) => DriverError::Io(io.to_string()),
-        Error::Driver(d) => map_driver(&d, false),
-        Error::Other(e) => DriverError::Io(e.to_string()),
-        Error::Url(u) => DriverError::Connect(u.to_string()),
-    }
+    map_error(err, false)
 }
 
 pub(crate) fn map_connect(err: Error) -> DriverError {
+    map_error(err, true)
+}
+
+fn map_error(err: Error, connecting: bool) -> DriverError {
     match err {
         Error::Server(s) => map_server(s.code, &s.state, s.message),
         Error::Io(IoError::Tls(t)) => DriverError::Tls(t.to_string()),
-        Error::Io(IoError::Io(io)) => DriverError::Connect(io.to_string()),
-        Error::Driver(d) => map_driver(&d, true),
-        Error::Other(e) => DriverError::Connect(e.to_string()),
+        Error::Io(IoError::Io(io)) => transport_error(io.to_string(), connecting),
+        Error::Driver(d) => map_driver(&d, connecting),
+        Error::Other(e) => transport_error(e.to_string(), connecting),
         Error::Url(u) => DriverError::Connect(u.to_string()),
     }
 }
@@ -38,10 +35,14 @@ fn map_driver(err: &MysqlDriverError, connecting: bool) -> DriverError {
     if matches!(err, MysqlDriverError::NoClientSslFlagFromServer) {
         return DriverError::Tls(err.to_string());
     }
+    transport_error(err.to_string(), connecting)
+}
+
+const fn transport_error(msg: String, connecting: bool) -> DriverError {
     if connecting {
-        DriverError::Connect(err.to_string())
+        DriverError::Connect(msg)
     } else {
-        DriverError::Io(err.to_string())
+        DriverError::Io(msg)
     }
 }
 

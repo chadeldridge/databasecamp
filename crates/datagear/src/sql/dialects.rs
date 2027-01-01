@@ -34,6 +34,17 @@ impl SqlDialect {
         Self::new("bigquery", BigQueryDialect {}, PlaceholderStyle::Named)
     }
 
+    /// Returns the built-in dialect matching `id`, or `None` if unknown.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "postgres" => Some(Self::postgres()),
+            "mysql" => Some(Self::mysql()),
+            "bigquery" => Some(Self::bigquery()),
+            _ => None,
+        }
+    }
+
     fn new(id: &'static str, parser: impl Dialect + Send + Sync, style: PlaceholderStyle) -> Self {
         Self {
             id,
@@ -60,5 +71,23 @@ impl crate::Dialect for SqlDialect {
 
     fn parameterize(&self, script: &str) -> Result<Parameterized, TemplateError> {
         parameterize(&*self.parser, self.style, script)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Dialect as _;
+
+    use super::SqlDialect;
+
+    #[test]
+    fn from_id_matches_built_in_dialects() {
+        for id in ["postgres", "mysql", "bigquery"] {
+            let dialect = SqlDialect::from_id(id).expect("known dialect");
+            assert_eq!(dialect.id(), id);
+        }
+        assert!(SqlDialect::from_id("sqlite").is_none());
+        assert!(SqlDialect::from_id("").is_none());
+        assert!(SqlDialect::from_id("POSTGRES").is_none());
     }
 }

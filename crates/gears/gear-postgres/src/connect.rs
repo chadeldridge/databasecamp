@@ -60,23 +60,7 @@ pub(crate) async fn connect(
         SslMode::Require
     });
 
-    let (client, task) = match &cfg.endpoint {
-        Endpoint::Tcp { host, port } => {
-            let stream = TcpStream::connect((host.as_str(), *port))
-                .await
-                .map_err(|e| DriverError::Connect(e.to_string()))?;
-            connect_stream(&pg_cfg, stream, tls_ref).await?
-        }
-        #[cfg(unix)]
-        Endpoint::Unix { path } => {
-            let stream = tokio::net::UnixStream::connect(path)
-                .await
-                .map_err(|e| DriverError::Connect(e.to_string()))?;
-            connect_stream(&pg_cfg, stream, tls_ref).await?
-        }
-        #[cfg(not(unix))]
-        Endpoint::Unix { .. } => unreachable!(),
-    };
+    let (client, task) = open_with_tls(&cfg.endpoint, tls_ref, ConnectOp(&pg_cfg)).await?;
 
     let canceller = Arc::new(PgCanceller {
         token: client.cancel_token(),
@@ -118,62 +102,102 @@ fn resolve_tls(
     Ok(Some((server_name.to_owned(), rustls_cfg)))
 }
 
-async fn connect_stream<S>(
-    pg_cfg: &tokio_postgres::Config,
+trait StreamOp {
+    type Output;
+    fn run<S, T>(
+        self,
+        stream: S,
+        tls: T,
+    ) -> impl Future<Output = Result<Self::Output, DriverError>> + Send
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        T: TlsConnect<S> + Send,
+        T::Stream: Send + 'static,
+        T::Future: Send;
+}
+
+struct ConnectOp<'a>(&'a tokio_postgres::Config);
+
+impl StreamOp for ConnectOp<'_> {
+    type Output = (Client, JoinHandle<()>);
+
+    async fn run<S, T>(self, stream: S, tls: T) -> Result<Self::Output, DriverError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        T: TlsConnect<S> + Send,
+        T::Stream: Send + 'static,
+        T::Future: Send,
+    {
+        let (client, conn) = self.0.connect_raw(stream, tls).await.map_err(error::map)?;
+        let task = tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        Ok((client, task))
+    }
+}
+
+struct CancelOp<'a>(&'a CancelToken);
+
+impl StreamOp for CancelOp<'_> {
+    type Output = ();
+
+    async fn run<S, T>(self, stream: S, tls: T) -> Result<Self::Output, DriverError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        T: TlsConnect<S> + Send,
+        T::Stream: Send + 'static,
+        T::Future: Send,
+    {
+        self.0
+            .cancel_query_raw(stream, tls)
+            .await
+            .map_err(error::map)
+    }
+}
+
+async fn with_tls<S, Op>(
     stream: S,
     tls: Option<(&str, &ClientConfig)>,
-) -> Result<(Client, JoinHandle<()>), DriverError>
+    op: Op,
+) -> Result<Op::Output, DriverError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    Op: StreamOp,
 {
     match tls {
-        None => spawn_connect(pg_cfg, stream, NoTls).await,
+        None => op.run(stream, NoTls).await,
         Some((server_name, rustls_cfg)) => {
             let mut make = MakeRustlsConnect::new(rustls_cfg.clone());
             let Ok(tls_connect) = MakeTlsConnect::<S>::make_tls_connect(&mut make, server_name);
-            spawn_connect(pg_cfg, stream, tls_connect).await
+            op.run(stream, tls_connect).await
         }
     }
 }
 
-async fn spawn_connect<S, T>(
-    pg_cfg: &tokio_postgres::Config,
-    stream: S,
-    tls: T,
-) -> Result<(Client, JoinHandle<()>), DriverError>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    T: TlsConnect<S>,
-    T::Stream: Send + 'static,
-{
-    let (client, conn) = pg_cfg.connect_raw(stream, tls).await.map_err(error::map)?;
-    let task = tokio::spawn(async move {
-        let _ = conn.await;
-    });
-    Ok((client, task))
-}
-
-async fn cancel_stream<S>(
-    token: &CancelToken,
-    stream: S,
+async fn open_with_tls<Op>(
+    endpoint: &Endpoint,
     tls: Option<(&str, &ClientConfig)>,
-) -> Result<(), DriverError>
+    op: Op,
+) -> Result<Op::Output, DriverError>
 where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    Op: StreamOp,
 {
-    match tls {
-        None => token
-            .cancel_query_raw(stream, NoTls)
-            .await
-            .map_err(error::map),
-        Some((server_name, rustls_cfg)) => {
-            let mut make = MakeRustlsConnect::new(rustls_cfg.clone());
-            let Ok(tls_connect) = MakeTlsConnect::<S>::make_tls_connect(&mut make, server_name);
-            token
-                .cancel_query_raw(stream, tls_connect)
+    match endpoint {
+        Endpoint::Tcp { host, port } => {
+            let stream = TcpStream::connect((host.as_str(), *port))
                 .await
-                .map_err(error::map)
+                .map_err(|e| DriverError::Connect(e.to_string()))?;
+            with_tls(stream, tls, op).await
         }
+        #[cfg(unix)]
+        Endpoint::Unix { path } => {
+            let stream = tokio::net::UnixStream::connect(path)
+                .await
+                .map_err(|e| DriverError::Connect(e.to_string()))?;
+            with_tls(stream, tls, op).await
+        }
+        #[cfg(not(unix))]
+        Endpoint::Unix { .. } => unreachable!(),
     }
 }
 
@@ -221,23 +245,7 @@ impl Canceller for PgCanceller {
             .as_ref()
             .map(|(name, rc)| (name.as_str(), rc.as_ref()));
 
-        match &self.endpoint {
-            Endpoint::Tcp { host, port } => {
-                let stream = TcpStream::connect((host.as_str(), *port))
-                    .await
-                    .map_err(|e| DriverError::Connect(e.to_string()))?;
-                cancel_stream(&self.token, stream, tls_ref).await
-            }
-            #[cfg(unix)]
-            Endpoint::Unix { path } => {
-                let stream = tokio::net::UnixStream::connect(path)
-                    .await
-                    .map_err(|e| DriverError::Connect(e.to_string()))?;
-                cancel_stream(&self.token, stream, tls_ref).await
-            }
-            #[cfg(not(unix))]
-            Endpoint::Unix { .. } => unreachable!(),
-        }
+        open_with_tls(&self.endpoint, tls_ref, CancelOp(&self.token)).await
     }
 }
 

@@ -56,8 +56,8 @@ pub mod tls;
 pub use dialect::{Classified, Dialect};
 pub use driver::{
     Canceller, Column, ColumnNode, ConnectConfig, Connection, Credentials, Driver, DriverError,
-    Endpoint, ExecOpts, ExecRequest, GuardSupport, SchemaNode, SchemaTree, StatementResult,
-    TableKind, TableNode, TlsMode, Value,
+    Endpoint, ExecOpts, ExecRequest, GuardSupport, ResultCollector, SchemaNode, SchemaTree,
+    StatementResult, TableKind, TableNode, TlsMode, Value,
 };
 pub use error::ParseModeError;
 pub use mode::AccessMode;
